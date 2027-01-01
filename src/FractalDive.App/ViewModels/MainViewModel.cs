@@ -140,6 +140,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             if (_store.HistoryCount == 0)
                 _store.CommitHistoryEntry(CurrentSceneSnapshot(), "home", null);
 
+            SyncFamilySelection();
             RefreshFilmstrip();
             RefreshSpots();
             RefreshNavState();
