@@ -273,7 +273,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         StopAnimation(commit: false);
         _gestureActive = false;
         _familyId = def.Id;
-        _camera = FractalCamera.FromStrings(def.DefaultCenterX, def.DefaultCenterY, def.DefaultSpan);
+        _camera = FractalCamera.FromStrings(def.DefaultCenterX, def.DefaultCenterY, def.DefaultSpan, def.FlipY);
         SyncFamilySelection();
         BeginGesture("family");
         EndGesture();
@@ -729,7 +729,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         // Home / Reset View go to the CURRENT family's default view
         // (Round 3 had only Mandelbrot; the target follows the family).
         var def = Fractals.Get(_familyId);
-        _camera = FractalCamera.FromStrings(def.DefaultCenterX, def.DefaultCenterY, def.DefaultSpan);
+        _camera = FractalCamera.FromStrings(def.DefaultCenterX, def.DefaultCenterY, def.DefaultSpan, def.FlipY);
         BeginGesture(kind);
         EndGesture();
     }

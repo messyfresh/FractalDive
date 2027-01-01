@@ -52,8 +52,10 @@ public class DdRendererTests(ITestOutputHelper output)
             Assert.Equal("perturbation-dd", (await renderer.RenderAsync(req with { HorizontalSpan = span })).Stats.Tier);
         // Round 4 follow-up: family dispatch replaced the interim
         // NotSupportedException for non-Mandelbrot families.
+        // Round 12: Seahorse's span (3.5e-20) is below DdThreshold, so the
+        // family dispatch now takes the DD family kernel.
         var tricorn = await renderer.RenderAsync(req with { FamilyId = "tricorn" });
-        Assert.Equal("perturbation-fp64-tricorn", tricorn.Stats.Tier);
+        Assert.Equal("perturbation-dd-tricorn", tricorn.Stats.Tier);
     }
 }
 

@@ -230,18 +230,94 @@ public sealed class ComputeSharpRenderer : IFractalRenderer
             }
             else if (family.Id == Fractals.BurningShipId)
             {
-                // Burning Ship has no perturbation path this round (fold branch cases).
-                // A no-FP64 device falls back to the FP32 direct kernel; the tier stays
-                // "direct-fp32-burningship" on that path.
-                if (_fp64 && req.Quality == RenderQuality.Final)
+                // Orientation flip: negate the vertical span wherever a BS pixel
+                // mapping is built (mantissa for rescaled, hi/lo pair for DD).
+                var span = BigFloat.Parse(req.HorizontalSpan, 128);
+                if (!_fp64 || span > DeepThreshold)
                 {
-                    tier = "direct-fp64-burningship";
-                    pixels = RenderDirectFamilyFp64(req, ct, w, h, cap, spanX, spanY, 2);
+                    if (_fp64 && req.Quality == RenderQuality.Final)
+                    {
+                        tier = "direct-fp64-burningship";
+                        pixels = RenderDirectFamilyFp64(req, ct, w, h, cap, spanX, -spanY, 2);
+                    }
+                    else
+                    {
+                        tier = "direct-fp32-burningship";
+                        pixels = RenderDirectFamilyFp32(req, w, h, cap, spanX, -spanY, 2);
+                    }
                 }
                 else
                 {
-                    tier = "direct-fp32-burningship";
-                    pixels = RenderDirectFamilyFp32(req, w, h, cap, spanX, spanY, 2);
+                    bool preview = req.Quality == RenderQuality.Preview;
+                    bool dd = !preview && span < DdThreshold;
+                    precisionBits = ReferenceOrbit.PrecisionBitsForSpan(req.HorizontalSpan, w);
+                    int last;
+                    if (preview)
+                    {
+                        tier = "perturbation-rescaled-fp32-burningship";
+                        double[] orbit = ReferenceOrbit.ComputeFamily(
+                            Fractals.BurningShipId, req.CenterX, req.CenterY, cap, precisionBits, out orbitLength);
+                        last = orbitLength - 1;
+                        var points = new OrbitPointF[orbitLength];
+                        for (int j = 0; j < points.Length; j++)
+                            points[j] = new OrbitPointF { Re = (float)orbit[2 * j], Im = (float)orbit[2 * j + 1] };
+                        using var reference = _device.AllocateReadOnlyBuffer(points);
+                        using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
+                        var vertical = span * BigFloat.FromInt(h, 128) / BigFloat.FromInt(w, 128);
+                        var (mx, ex) = span.ToFloatDecomposed();
+                        var (my, ey) = vertical.ToFloatDecomposed();
+                        int exp = Math.Min(ex, ey);
+                        mx = (float)Math.ScaleB(mx, ex - exp);
+                        my = -(float)Math.ScaleB(my, ey - exp);
+                        for (int y0 = 0; y0 < h; y0 += BandRows)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            int rows = Math.Min(BandRows, h - y0);
+                            _device.For(w, rows, new PerturbationRescaledFp32Kernel(
+                                reference, buffer, w, h, y0, mx, my, exp, cap, last, 2));
+                        }
+                        pixels = buffer.ToArray();
+                    }
+                    else if (dd)
+                    {
+                        tier = "perturbation-dd-burningship";
+                        double[] orbit = ReferenceOrbit.ComputeDd(
+                            Fractals.BurningShipId, req.CenterX, req.CenterY, cap, precisionBits, out orbitLength);
+                        last = orbitLength - 1;
+                        var vertical = span * BigFloat.FromInt(h, 128) / BigFloat.FromInt(w, 128);
+                        var sx = span.ToDoubleDouble();
+                        var sy = vertical.ToDoubleDouble();
+                        using var reference = _device.AllocateReadOnlyBuffer(orbit);
+                        using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
+                        long groupWork = 8L * w * Math.Max(1, cap);
+                        int band = 8 * (int)Math.Clamp(6_000_000 / groupWork, 1, BandRows / 8);
+                        for (int y0 = 0; y0 < h; y0 += band)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            int rows = Math.Min(band, h - y0);
+                            _device.For(w, rows, new PerturbationBurningShipDdKernel(
+                                reference, buffer, w, h, y0,
+                                sx.Hi, sx.Lo, -sy.Hi, -sy.Lo, cap, last));
+                        }
+                        pixels = buffer.ToArray();
+                    }
+                    else
+                    {
+                        tier = "perturbation-fp64-burningship";
+                        double[] orbit = ReferenceOrbit.ComputeFamily(
+                            Fractals.BurningShipId, req.CenterX, req.CenterY, cap, precisionBits, out orbitLength);
+                        last = orbitLength - 1;
+                        using var reference = _device.AllocateReadOnlyBuffer(orbit);
+                        using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
+                        for (int y0 = 0; y0 < h; y0 += BandRows)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            int rows = Math.Min(BandRows, h - y0);
+                            _device.For(w, rows, new PerturbationBurningShipFp64Kernel(
+                                reference, buffer, w, h, y0, spanX, -spanY, cap, last));
+                        }
+                        pixels = buffer.ToArray();
+                    }
                 }
             }
             else
@@ -274,27 +350,82 @@ public sealed class ComputeSharpRenderer : IFractalRenderer
                 }
                 else
                 {
-                    tier = "perturbation-fp64-" + family.Id;
+                    bool preview = req.Quality == RenderQuality.Preview;
+                    bool dd = !preview && span < DdThreshold;
                     precisionBits = ReferenceOrbit.PrecisionBitsForSpan(req.HorizontalSpan, w);
-                    double[] ddOrbit = ReferenceOrbit.ComputeDd(
-                        family.Id, req.CenterX, req.CenterY, cap, precisionBits, out orbitLength);
-                    int last = orbitLength - 1;
-                    var orbit = new double[orbitLength * 2];
-                    for (int j = 0; j < orbitLength; j++)
+                    int last;
+                    if (preview)
                     {
-                        orbit[2 * j] = ddOrbit[4 * j];
-                        orbit[2 * j + 1] = ddOrbit[4 * j + 2];
+                        tier = "perturbation-rescaled-fp32-" + family.Id;
+                        double[] orbit = ReferenceOrbit.ComputeFamily(
+                            family.Id, req.CenterX, req.CenterY, cap, precisionBits, out orbitLength);
+                        last = orbitLength - 1;
+                        var points = new OrbitPointF[orbitLength];
+                        for (int j = 0; j < points.Length; j++)
+                            points[j] = new OrbitPointF { Re = (float)orbit[2 * j], Im = (float)orbit[2 * j + 1] };
+                        using var reference = _device.AllocateReadOnlyBuffer(points);
+                        using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
+                        var vertical = span * BigFloat.FromInt(h, 128) / BigFloat.FromInt(w, 128);
+                        var (mx, ex) = span.ToFloatDecomposed();
+                        var (my, ey) = vertical.ToFloatDecomposed();
+                        int exp = Math.Min(ex, ey);
+                        mx = (float)Math.ScaleB(mx, ex - exp);
+                        my = (float)Math.ScaleB(my, ey - exp);
+                        for (int y0 = 0; y0 < h; y0 += BandRows)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            int rows = Math.Min(BandRows, h - y0);
+                            _device.For(w, rows, new PerturbationRescaledFp32Kernel(
+                                reference, buffer, w, h, y0, mx, my, exp, cap, last, kind));
+                        }
+                        pixels = buffer.ToArray();
                     }
-                    using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
-                    using var reference = _device.AllocateReadOnlyBuffer(orbit);
-                    for (int y0 = 0; y0 < h; y0 += BandRows)
+                    else if (dd)
                     {
-                        ct.ThrowIfCancellationRequested();
-                        int rows = Math.Min(BandRows, h - y0);
-                        _device.For(w, rows, new PerturbationFamilyKernel(
-                            reference, buffer, w, h, y0, spanX, spanY, cap, last, kind));
+                        tier = "perturbation-dd-" + family.Id;
+                        double[] orbit = ReferenceOrbit.ComputeDd(
+                            family.Id, req.CenterX, req.CenterY, cap, precisionBits, out orbitLength);
+                        last = orbitLength - 1;
+                        var vertical = span * BigFloat.FromInt(h, 128) / BigFloat.FromInt(w, 128);
+                        var sx = span.ToDoubleDouble();
+                        var sy = vertical.ToDoubleDouble();
+                        using var reference = _device.AllocateReadOnlyBuffer(orbit);
+                        using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
+                        long groupWork = 8L * w * Math.Max(1, cap);
+                        int band = 8 * (int)Math.Clamp(6_000_000 / groupWork, 1, BandRows / 8);
+                        for (int y0 = 0; y0 < h; y0 += band)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            int rows = Math.Min(band, h - y0);
+                            _device.For(w, rows, new PerturbationFamilyDdKernel(
+                                reference, buffer, w, h, y0,
+                                sx.Hi, sx.Lo, sy.Hi, sy.Lo, cap, last, kind));
+                        }
+                        pixels = buffer.ToArray();
                     }
-                    pixels = buffer.ToArray();
+                    else
+                    {
+                        tier = "perturbation-fp64-" + family.Id;
+                        double[] ddOrbit = ReferenceOrbit.ComputeDd(
+                            family.Id, req.CenterX, req.CenterY, cap, precisionBits, out orbitLength);
+                        last = orbitLength - 1;
+                        var orbit = new double[orbitLength * 2];
+                        for (int j = 0; j < orbitLength; j++)
+                        {
+                            orbit[2 * j] = ddOrbit[4 * j];
+                            orbit[2 * j + 1] = ddOrbit[4 * j + 2];
+                        }
+                        using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
+                        using var reference = _device.AllocateReadOnlyBuffer(orbit);
+                        for (int y0 = 0; y0 < h; y0 += BandRows)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            int rows = Math.Min(BandRows, h - y0);
+                            _device.For(w, rows, new PerturbationFamilyKernel(
+                                reference, buffer, w, h, y0, spanX, spanY, cap, last, kind));
+                        }
+                        pixels = buffer.ToArray();
+                    }
                 }
             }
             sw.Stop();

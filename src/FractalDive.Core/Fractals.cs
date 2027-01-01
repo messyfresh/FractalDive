@@ -13,6 +13,11 @@ public enum PerturbationKind
     Cubic,
     /// <summary>z^4 + c: δ′ = 4Z³δ + 6Z²δ² + 4Zδ³ + δ⁴ + Δc.</summary>
     Quartic,
+    /// <summary>
+    /// Burning Ship fold-aware perturbation: per-component signs track the
+    /// abs() folds of the reference and pixel orbits across the complex plane.
+    /// </summary>
+    Fold,
 }
 
 /// <summary>
@@ -29,7 +34,8 @@ public sealed record FractalDef(
     string DefaultSpan,
     PerturbationKind Perturbation,
     string MinSpan,
-    string DepthNote);
+    string DepthNote,
+    bool FlipY = false);
 
 /// <summary>
 /// The family registry (Round 4). Julia is deliberately absent: it is the
@@ -55,24 +61,28 @@ public static class Fractals
         TricornId, "Tricorn",
         "-0.5", "0", "3.5",
         PerturbationKind.Tricorn,
-        "1e-10",
+        "1e-101",
+        "PROVISIONAL (Round 12 validation pending): " +
         "Conjugate perturbation (Astra §7 identity) validated against the BigFloat oracle " +
         "to span 1e-9; camera floor 1e-10 keeps one order of margin inside the validated range.");
 
     public static readonly FractalDef BurningShip = new(
         BurningShipId, "Burning Ship",
         "-0.45", "-0.55", "3.5",
-        PerturbationKind.None,
-        "1e-9",
+        PerturbationKind.Fold,
+        "1e-101",
+        "PROVISIONAL (Round 12 validation pending): " +
         "Direct FP64 only this round (the fold perturbation has per-component branch cases, " +
         "Astra §7). Ceiling: span >= 1e-9 (zoom ~3.5e9) — at that span the pixel pitch is " +
-        "~5e-13, still ~2000x the double ulp at O(1) centers, so direct coordinates stay exact.");
+        "~5e-13, still ~2000x the double ulp at O(1) centers, so direct coordinates stay exact.",
+        FlipY: true);
 
     public static readonly FractalDef Multibrot3 = new(
         Multibrot3Id, "Multibrot z³",
         "-0.35", "0", "3.2",
         PerturbationKind.Cubic,
-        "1e-10",
+        "1e-101",
+        "PROVISIONAL (Round 12 validation pending): " +
         "Derivative-scaled perturbation (3Z²δ + 3Zδ² + δ³) validated against the BigFloat " +
         "oracle to span 1e-9; camera floor 1e-10 keeps one order of margin inside it.");
 
@@ -80,7 +90,8 @@ public static class Fractals
         Multibrot4Id, "Multibrot z⁴",
         "-0.35", "0", "3.2",
         PerturbationKind.Quartic,
-        "1e-10",
+        "1e-101",
+        "PROVISIONAL (Round 12 validation pending): " +
         "Derivative-scaled perturbation (4Z³δ + 6Z²δ² + 4Zδ³ + δ⁴) validated against the " +
         "BigFloat oracle to span 1e-9; camera floor 1e-10 keeps one order of margin inside it.");
 

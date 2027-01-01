@@ -46,21 +46,24 @@ public static class FractalOracle
 
     public static (BigFloat Cr, BigFloat Ci) PixelParameter(
         string centerX, string centerY, string horizontalSpan,
-        int x, int y, int width, int height, int precisionBits)
+        int x, int y, int width, int height, int precisionBits,
+        string? familyId = null)
     {
         var span = BigFloat.Parse(horizontalSpan, precisionBits);
         // Both axes have pitch span/width. Divide only after applying the half-pixel offset.
         BigFloat Offset(int twicePixels) => span * BigFloat.FromInt(twicePixels, precisionBits)
             / BigFloat.FromInt(width, precisionBits).ScaleByPow2(1);
+        int yOffset = familyId == "burningship" ? 2 * y + 1 - height : height - 2 * y - 1;
         return (BigFloat.Parse(centerX, precisionBits) + Offset(2 * x + 1 - width),
-                BigFloat.Parse(centerY, precisionBits) + Offset(height - 2 * y - 1));
+                BigFloat.Parse(centerY, precisionBits) + Offset(yOffset));
     }
 
     public static int EscapeCountForPixel(string familyId,
         string centerX, string centerY, string horizontalSpan,
         int x, int y, int width, int height, int cap, int precisionBits)
     {
-        var (cr, ci) = PixelParameter(centerX, centerY, horizontalSpan, x, y, width, height, precisionBits);
+        var (cr, ci) = PixelParameter(centerX, centerY, horizontalSpan, x, y, width, height,
+            precisionBits, familyId);
         return EscapeCount(familyId, cr, ci, cap);
     }
 }

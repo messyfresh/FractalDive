@@ -23,6 +23,7 @@ public sealed class FractalCamera
     public string CenterXString { get; private set; } = "0";
     public string CenterYString { get; private set; } = "0";
     public string SpanString { get; private set; } = "1";
+    public bool FlipY { get; private set; }
 
     public BigFloat CenterX => _cx;
     public BigFloat CenterY => _cy;
@@ -45,7 +46,10 @@ public sealed class FractalCamera
     private static int DigitsFor(int precision) =>
         (int)Math.Ceiling(precision * Math.Log10(2.0)) + 2;
 
-    public static FractalCamera FromStrings(string centerX, string centerY, string span)
+    public static FractalCamera FromStrings(string centerX, string centerY, string span) =>
+        FromStrings(centerX, centerY, span, false);
+
+    public static FractalCamera FromStrings(string centerX, string centerY, string span, bool flipY)
     {
         int precision = PrecisionForSpan(BigFloat.Parse(span, 512));
         return new FractalCamera
@@ -57,11 +61,13 @@ public sealed class FractalCamera
             CenterXString = centerX,
             CenterYString = centerY,
             SpanString = span,
+            FlipY = flipY,
         };
     }
 
     public static FractalCamera FromScene(SceneSnapshot scene) =>
-        FromStrings(scene.CenterX, scene.CenterY, scene.HorizontalSpan);
+        FromStrings(scene.CenterX, scene.CenterY, scene.HorizontalSpan,
+            Fractals.Get(scene.FractalId).FlipY);
 
     /// <summary>Create a camera using the same span-based precision and formatting as a live gesture.</summary>
     public static FractalCamera FromValues(BigFloat cx, BigFloat cy, BigFloat span)
@@ -81,6 +87,7 @@ public sealed class FractalCamera
         CenterXString = CenterXString,
         CenterYString = CenterYString,
         SpanString = SpanString,
+        FlipY = FlipY,
     };
 
     public void CopyFrom(FractalCamera other)
@@ -92,6 +99,7 @@ public sealed class FractalCamera
         CenterXString = other.CenterXString;
         CenterYString = other.CenterYString;
         SpanString = other.SpanString;
+        FlipY = other.FlipY;
     }
 
     private void SetValues(BigFloat cx, BigFloat cy, BigFloat span)
@@ -124,6 +132,7 @@ public sealed class FractalCamera
     {
         double fx = (px + 0.5) / viewWidth - 0.5;
         double fy = 0.5 - (py + 0.5) / viewHeight;
+        if (FlipY) fy = -fy;
         return (_cx + _span * BigFloat.FromDouble(fx, _precision),
                 _cy + SpanY(viewWidth, viewHeight) * BigFloat.FromDouble(fy, _precision));
     }
@@ -138,7 +147,7 @@ public sealed class FractalCamera
         var pitch = _span / BigFloat.FromInt(viewWidth, _precision);
         var dx = BigFloat.FromDouble(dxPx, _precision) * pitch;
         var dy = BigFloat.FromDouble(dyPx, _precision) * pitch;
-        SetValues(_cx - dx, _cy + dy, _span);
+        SetValues(_cx - dx, FlipY ? _cy - dy : _cy + dy, _span);
     }
 
     /// <summary>
@@ -150,6 +159,7 @@ public sealed class FractalCamera
     {
         double fx = (px + 0.5) / viewWidth - 0.5;
         double fy = 0.5 - (py + 0.5) / viewHeight;
+        if (FlipY) fy = -fy;
         var newSpanY = newSpan * BigFloat.FromInt(viewHeight, _precision)
                      / BigFloat.FromInt(viewWidth, _precision);
         var cx = anchorX - newSpan * BigFloat.FromDouble(fx, _precision);

@@ -59,6 +59,195 @@ static void PrintViewStats(string label, RenderResult res, int capUsed, string p
         $"bands=[{string.Join(",", bands.Select(v => (v / (double)n).ToString("F4")))}]");
 }
 
+static List<(int X, int Y)> SampleGrid600()
+{
+    const int w = 480, h = 270, nx = 30, ny = 20;
+    var samples = new List<(int X, int Y)>(nx * ny);
+    for (int iy = 0; iy < ny; iy++)
+    {
+        int y = ((2 * iy + 1) * h) / (2 * ny);
+        for (int ix = 0; ix < nx; ix++)
+        {
+            int x = ((2 * ix + 1) * w) / (2 * nx);
+            samples.Add((x, y));
+        }
+    }
+    return samples;
+}
+
+static (int Exact, int OffByOne, int Flips, int Other) TallyCount(int actual, int expected, int cap)
+{
+    bool actualInterior = actual >= cap;
+    bool expectedInterior = expected >= cap;
+    if (actualInterior != expectedInterior) return (0, 0, 1, 0);
+    int d = Math.Abs(actual - expected);
+    if (d == 0) return (1, 0, 0, 0);
+    if (d == 1) return (0, 1, 0, 0);
+    return (0, 0, 0, 1);
+}
+
+static (int Bits, List<(BigFloat X, BigFloat Y)> Interior, List<(BigFloat X, BigFloat Y)> Exterior)
+    BuildBoundaryProbe(FractalDef def)
+{
+    const int w = 48, h = 27, scanCap = 256;
+    int bits = ReferenceOrbit.PrecisionBitsForSpan(def.DefaultSpan, w) + 128;
+    var counts = new int[w * h];
+    for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++)
+        counts[y * w + x] = FractalOracle.EscapeCountForPixel(def.Id,
+            def.DefaultCenterX, def.DefaultCenterY, def.DefaultSpan,
+            x, y, w, h, scanCap, bits);
+
+    var interior = new List<(int X, int Y, int Dist)>();
+    var exterior = new List<(int X, int Y, int Count)>();
+    for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++)
+    {
+        int c = counts[y * w + x];
+        if (c < scanCap)
+            exterior.Add((x, y, c));
+        else
+            interior.Add((x, y, (x - w / 2) * (x - w / 2) + (y - h / 2) * (y - h / 2)));
+    }
+    if (exterior.Count == 0)
+        throw new InvalidOperationException($"{def.Id}: default framing has no exterior pixels");
+    interior.Sort((a, b) => a.Dist.CompareTo(b.Dist));
+    exterior.Sort((a, b) => a.Count.CompareTo(b.Count));
+
+    var interiorPts = new List<(BigFloat X, BigFloat Y)>();
+    foreach (var p in interior.Take(12))
+    {
+        var (cx, cy) = FractalOracle.PixelParameter(def.DefaultCenterX,
+            def.DefaultCenterY, def.DefaultSpan, p.X, p.Y, w, h, bits, def.Id);
+        interiorPts.Add((cx, cy));
+    }
+    var exteriorPts = new List<(BigFloat X, BigFloat Y)>();
+    foreach (var p in exterior.Take(6))
+    {
+        var (cx, cy) = FractalOracle.PixelParameter(def.DefaultCenterX,
+            def.DefaultCenterY, def.DefaultSpan, p.X, p.Y, w, h, bits, def.Id);
+        exteriorPts.Add((cx, cy));
+    }
+    return (bits, interiorPts, exteriorPts);
+}
+
+static (string X, string Y) FindBoundaryCenter(FractalDef def,
+    (int Bits, List<(BigFloat X, BigFloat Y)> Interior, List<(BigFloat X, BigFloat Y)> Exterior) probe,
+    string spanText, int cap)
+{
+    int digits = Math.Max(40, (int)Math.Ceiling(
+        ReferenceOrbit.PrecisionBitsForSpan(spanText, 480) * Math.Log10(2.0)) + 8);
+    int checkBits = ReferenceOrbit.PrecisionBitsForSpan(spanText, 96) + 128;
+    if (probe.Interior.Count == 0 || probe.Exterior.Count == 0)
+        throw new InvalidOperationException($"{def.Id}: no boundary probe candidates");
+    var anchor = probe.Interior[0];
+    foreach (var cand in probe.Interior)
+    {
+        if (FractalOracle.EscapeCount(def.Id, cand.X, cand.Y, cap) >= cap)
+        {
+            anchor = cand;
+            break;
+        }
+    }
+    foreach (var ext in probe.Exterior)
+    {
+        var lo = anchor;
+        var hi = ext;
+        for (int it = 0; it < 48; it++)
+        {
+            var mx = (lo.X + hi.X).ScaleByPow2(-1);
+            var my = (lo.Y + hi.Y).ScaleByPow2(-1);
+            int c = FractalOracle.EscapeCount(def.Id, mx, my, cap);
+            if (c >= cap) lo = (mx, my); else hi = (mx, my);
+        }
+        string cx = hi.X.ToDecimalString(digits);
+        string cy = hi.Y.ToDecimalString(digits);
+        int escaped = 0;
+        for (int i = 0; i < 25; i++)
+        {
+            int x = (i % 5) * 23, y = (i / 5) * 13;
+            int e = FractalOracle.EscapeCountForPixel(def.Id, cx, cy, spanText,
+                x, y, 96, 54, cap, checkBits);
+            if (e < cap) escaped++;
+        }
+        if (escaped >= 3) return (cx, cy);
+    }
+    throw new InvalidOperationException(
+        $"No boundary center validated for {def.Id} at span {spanText}");
+}
+
+static Dd DdTwoSum(double a, double b)
+{
+    double s = a + b;
+    double v = s - a;
+    return new Dd(s, (a - (s - v)) + (b - v));
+}
+
+static Dd DdQuickTwoSum(double a, double b)
+{
+    double s = a + b;
+    return new Dd(s, b - (s - a));
+}
+
+static Dd DdTwoProd(double a, double b)
+{
+    double p = a * b;
+    double sa = 134217729.0 * a;
+    double sb = 134217729.0 * b;
+    double ah = sa - (sa - a), al = a - ah;
+    double bh = sb - (sb - b), bl = b - bh;
+    return new Dd(p, (((ah * bh - p) + ah * bl) + al * bh) + al * bl);
+}
+
+static Dd DdAdd(Dd a, Dd b)
+{
+    Dd s = DdTwoSum(a.Hi, b.Hi);
+    Dd t = DdTwoSum(a.Lo, b.Lo);
+    Dd u = DdQuickTwoSum(s.Hi, s.Lo + t.Hi);
+    return DdQuickTwoSum(u.Hi, u.Lo + t.Lo);
+}
+
+static Dd DdNeg(Dd a) => new(-a.Hi, -a.Lo);
+static Dd DdSub(Dd a, Dd b) => DdAdd(a, DdNeg(b));
+
+static Dd DdMul(Dd a, Dd b)
+{
+    Dd p = DdTwoProd(a.Hi, b.Hi);
+    return DdQuickTwoSum(p.Hi, p.Lo + (a.Hi * b.Lo + a.Lo * b.Hi));
+}
+
+static int DdCompare(Dd a, Dd b)
+{
+    if (a.Hi < b.Hi) return -1;
+    if (a.Hi > b.Hi) return 1;
+    if (a.Lo < b.Lo) return -1;
+    if (a.Lo > b.Lo) return 1;
+    return 0;
+}
+
+static Dd DdAbs(Dd a) => DdCompare(a, new Dd(0, 0)) < 0 ? DdNeg(a) : a;
+
+// DD-direct CPU oracle: per-pixel double-double Burning Ship iteration in
+// absolute coordinates, c taken from PixelParameter (flip included).
+static int DdDirectBurningShipCount(BigFloat crBig, BigFloat ciBig, int cap)
+{
+    var (crh, crl) = crBig.ToDoubleDouble();
+    var (cih, cil) = ciBig.ToDoubleDouble();
+    Dd cr = new(crh, crl), ci = new(cih, cil);
+    Dd zr = new(0, 0), zi = new(0, 0);
+    for (int n = 1; n <= cap; n++)
+    {
+        Dd a = DdAbs(zr), b = DdAbs(zi);
+        Dd nzr = DdAdd(DdSub(DdMul(a, a), DdMul(b, b)), cr);
+        Dd nzi = DdAdd(DdMul(new Dd(2, 0), DdMul(a, b)), ci);
+        zr = nzr;
+        zi = nzi;
+        Dd norm = DdAdd(DdMul(zr, zr), DdMul(zi, zi));
+        if (DdCompare(norm, new Dd(4, 0)) > 0) return n;
+    }
+    return cap;
+}
+
 var renderer = new ComputeSharpRenderer();
 Console.WriteLine($"DEVICE={renderer.DeviceName} FP64={renderer.HasDoublePrecision}");
 
@@ -293,7 +482,7 @@ if (args is ["--family", var familyId])
     if (bx >= 0)
     {
         var (cxF, cyF) = FractalOracle.PixelParameter(
-            def.DefaultCenterX, def.DefaultCenterY, boundarySpan, bx, by, fw, fh, 256);
+            def.DefaultCenterX, def.DefaultCenterY, boundarySpan, bx, by, fw, fh, 256, def.Id);
         cxStr = cxF.ToDecimalString(40);
         cyStr = cyF.ToDecimalString(40);
         const string stage2Span = "1e-9";
@@ -321,6 +510,126 @@ if (args is ["--family", var familyId])
     bool bad = bx < 0 || s1mismatches > 1 || s2mismatches > 1;
     Console.WriteLine($"FAMILY-DONE {def.Id} bad={(bad ? 1 : 0)}");
     return bad ? 1 : 0;
+}
+
+if (args is ["--familyladder", var ladderFamilyId])
+{
+    if (!Fractals.IsKnown(ladderFamilyId))
+    {
+        Console.WriteLine($"Unknown family: {ladderFamilyId}");
+        return 2;
+    }
+    var def = Fractals.Get(ladderFamilyId);
+    const int w = 480, h = 270;
+    var rungs = new[]
+    {
+        "3.5e-3", "3.5e-9", "3.5e-13", "3.5e-14", "3.5e-20", "3.5e-50", "3.5e-100",
+    };
+    if (def.Id == Fractals.BurningShipId) rungs = rungs[..^1];
+    var probe = BuildBoundaryProbe(def);
+    var samples = SampleGrid600();
+    int bad = 0;
+    foreach (string spanText in rungs)
+    {
+        double zoom = CameraMath.ZoomForSpanString(spanText);
+        int cap = IterationPolicy.CapForZoom(zoom);
+        var (cx, cy) = FindBoundaryCenter(def, probe, spanText, cap);
+        var res = await renderer.RenderAsync(new RenderRequest(
+            cx, cy, spanText, w, h, cap, RenderQuality.Final, def.Id));
+        int bits = ReferenceOrbit.PrecisionBitsForSpan(spanText, w) + 128;
+        var oracleCounts = new int[samples.Count];
+        Parallel.For(0, samples.Count, idx =>
+        {
+            var (x, y) = samples[idx];
+            oracleCounts[idx] = FractalOracle.EscapeCountForPixel(
+                def.Id, cx, cy, spanText, x, y, w, h, cap, bits);
+        });
+        int exact = 0, offByOne = 0, flips = 0, other = 0;
+        for (int idx = 0; idx < samples.Count; idx++)
+        {
+            var (x, y) = samples[idx];
+            var t = TallyCount(res.Counts[y * w + x], oracleCounts[idx], cap);
+            exact += t.Exact;
+            offByOne += t.OffByOne;
+            flips += t.Flips;
+            other += t.Other;
+        }
+        Console.WriteLine(
+            $"FAMILY_LADDER_RUNG family={def.Id} span={spanText} tier={res.Stats.Tier} " +
+            $"center=({cx}, {cy}) cap={cap} samples={samples.Count} exact={exact} " +
+            $"offByOne={offByOne} flips={flips} other={other} ms={res.Stats.RenderMs:F1}");
+        bool badRung = flips > 0 || other > Math.Max(2, 0.005 * samples.Count);
+        if (badRung) bad++;
+    }
+    Console.WriteLine($"FAMILY_LADDER {def.Id} BAD={bad}");
+    return bad;
+}
+
+if (args is ["--bsbattery"])
+{
+    const int w = 480, h = 270;
+    const string bsId = "burningship";
+    var bsDef = Fractals.Get(bsId);
+    var probe = BuildBoundaryProbe(bsDef);
+    var samples = SampleGrid600();
+    var scenes = new List<(string Label, string Cx, string Cy, string Span)>
+    {
+        ("default", bsDef.DefaultCenterX, bsDef.DefaultCenterY, bsDef.DefaultSpan),
+        ("fold(-0.5,0) 1e-6", "-0.5", "0", "1e-6"),
+        ("fold(-0.5,0) 1e-10", "-0.5", "0", "1e-10"),
+        ("re0(0,-0.5) 1e-10", "0", "-0.5", "1e-10"),
+        ("fold(-0.5,0) 1e-14", "-0.5", "0", "1e-14"),
+        ("fold(-0.5,0) 1e-20", "-0.5", "0", "1e-20"),
+    };
+    foreach (string bspan in new[] { "1e-13", "1e-20", "1e-40" })
+    {
+        int bcap = IterationPolicy.CapForZoom(CameraMath.ZoomForSpanString(bspan));
+        var (bcx, bcy) = FindBoundaryCenter(bsDef, probe, bspan, bcap);
+        scenes.Add(($"boundary-{bspan}", bcx, bcy, bspan));
+    }
+    int bad = 0;
+    foreach (var (label, cx, cy, spanText) in scenes)
+    {
+        int cap = IterationPolicy.CapForZoom(CameraMath.ZoomForSpanString(spanText));
+        var res = await renderer.RenderAsync(new RenderRequest(
+            cx, cy, spanText, w, h, cap, RenderQuality.Final, bsId));
+        int bits = ReferenceOrbit.PrecisionBitsForSpan(spanText, w) + 128;
+        var bigFloatCounts = new int[samples.Count];
+        var ddCounts = new int[samples.Count];
+        Parallel.For(0, samples.Count, idx =>
+        {
+            var (x, y) = samples[idx];
+            var (cr, ci) = FractalOracle.PixelParameter(
+                cx, cy, spanText, x, y, w, h, bits, bsId);
+            bigFloatCounts[idx] = FractalOracle.EscapeCount(bsId, cr, ci, cap);
+            ddCounts[idx] = DdDirectBurningShipCount(cr, ci, cap);
+        });
+        int bfExact = 0, bfOff = 0, bfFlips = 0, bfOther = 0;
+        int ddExact = 0, ddOff = 0, ddFlips = 0, ddOther = 0;
+        int agExact = 0, agOff = 0, agFlips = 0, agOther = 0;
+        for (int idx = 0; idx < samples.Count; idx++)
+        {
+            var (x, y) = samples[idx];
+            int gpu = res.Counts[y * w + x];
+            var tb = TallyCount(gpu, bigFloatCounts[idx], cap);
+            bfExact += tb.Exact; bfOff += tb.OffByOne; bfFlips += tb.Flips; bfOther += tb.Other;
+            var td = TallyCount(gpu, ddCounts[idx], cap);
+            ddExact += td.Exact; ddOff += td.OffByOne; ddFlips += td.Flips; ddOther += td.Other;
+            var ta = TallyCount(bigFloatCounts[idx], ddCounts[idx], cap);
+            agExact += ta.Exact; agOff += ta.OffByOne; agFlips += ta.Flips; agOther += ta.Other;
+        }
+        bool sceneBad = bfFlips > 0 || bfOther > Math.Max(2, 0.005 * samples.Count);
+        if (sceneBad) bad++;
+        Console.WriteLine(
+            $"BS_SCENE {label} center=({cx}, {cy}) span={spanText} tier={res.Stats.Tier} " +
+            $"cap={cap} samples={samples.Count} ms={res.Stats.RenderMs:F1} " +
+            $"vsBigFloat(exact={bfExact},offByOne={bfOff},flips={bfFlips},other={bfOther}) " +
+            $"vsDDDirect(exact={ddExact},offByOne={ddOff},flips={ddFlips},other={ddOther}) " +
+            $"BigFloatVsDDDirect(exact={agExact},offByOne={agOff},flips={agFlips},other={agOther}) " +
+            $"bad={(sceneBad ? 1 : 0)}");
+    }
+    Console.WriteLine($"BS_BATTERY BAD={bad}");
+    return bad;
 }
 
 if (args is ["--family-defaults"])
@@ -577,3 +886,5 @@ foreach (var (cx, cy, spanText, cap) in new[]
 
 Console.WriteLine($"BAD_VIEWS={badViews}");
 return badViews;
+
+readonly record struct Dd(double Hi, double Lo);

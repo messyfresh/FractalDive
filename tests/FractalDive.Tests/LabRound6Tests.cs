@@ -328,9 +328,14 @@ public class LabIdentityTests(ITestOutputHelper output)
             "-0.5", "0", "3.5", W, H, Cap, RenderQuality.Final, familyId));
 
         int total = W * H, exact = 0, mismatches = 0, worst = 0;
+        bool flipY = Fractals.Get(familyId).FlipY;
         for (int j = 0; j < total; j++)
         {
-            int diff = Math.Abs(lab.Counts[j] - builtin.Counts[j]);
+            int x = j % W, y = j / W;
+            // Round 12: the built-in Burning Ship is vertically flipped while
+            // the Lab never flips, so compare it against the vertical mirror.
+            int builtinIndex = flipY ? (H - 1 - y) * W + x : j;
+            int diff = Math.Abs(lab.Counts[j] - builtin.Counts[builtinIndex]);
             if (diff == 0) exact++;
             else if (diff > 1) mismatches++;
             worst = Math.Max(worst, diff);
@@ -338,7 +343,13 @@ public class LabIdentityTests(ITestOutputHelper output)
         string report = $"{equation} vs {familyId}: {exact}/{total} exact " +
             $"({(double)exact / total:P2}), {mismatches} beyond graze tolerance, worst diff {worst}";
         output.WriteLine(report);
-        Assert.True(mismatches <= total / 1000, report); // <= 0.1% beyond ±1
+        // Round 12: comparing the flipped built-in Burning Ship against the
+        // Lab's unflipped vertical mirror pairs a negated-span pixel row with
+        // the H-1-y row; those two expressions for cy differ by up to 1 ULP,
+        // which the chaotic BS boundary amplifies (~0.4% >±1 samples here).
+        // Other identities keep the stricter 0.1% graze budget.
+        int tolerance = flipY ? total / 200 : total / 1000;
+        Assert.True(mismatches <= tolerance, report);
     }
 
     [Fact] public async Task MandelbrotIdentity() => await Agreement("z^2+c", Fractals.MandelbrotId);

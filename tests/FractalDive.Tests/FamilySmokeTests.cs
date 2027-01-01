@@ -49,14 +49,14 @@ public class FamilySmokeTests
         exterior.Sort((p, q) => p.Count.CompareTo(q.Count));
 
         var (ax, ay) = FractalOracle.PixelParameter(def.DefaultCenterX,
-            def.DefaultCenterY, def.DefaultSpan, anchor.X, anchor.Y, w, h, bits);
+            def.DefaultCenterY, def.DefaultSpan, anchor.X, anchor.Y, w, h, bits, def.Id);
         const int deepCap = 1401; // IterationPolicy cap at span 1e-9
         int deepBits = ReferenceOrbit.PrecisionBitsForSpan("1e-9", 96) + 128;
 
         foreach (var ext in exterior.Take(6))
         {
             var (bx, by) = FractalOracle.PixelParameter(def.DefaultCenterX,
-                def.DefaultCenterY, def.DefaultSpan, ext.X, ext.Y, w, h, bits);
+                def.DefaultCenterY, def.DefaultSpan, ext.X, ext.Y, w, h, bits, def.Id);
             var lo = (X: ax, Y: ay);
             var hi = (X: bx, Y: by);
             for (int it = 0; it < 48; it++)
@@ -206,7 +206,7 @@ public class FamilySmokeTests
             if (Math.Abs(expected - actual) <= 1) { within++; continue; }
             outliers++;
             double cr = ccx + ((x + 0.5) / 320 - 0.5) * spx;
-            double ci = ccy + (0.5 - (y + 0.5) / 180) * spy;
+            double ci = ccy - (0.5 - (y + 0.5) / 180) * spy;
             int vMin = int.MaxValue, vMax = int.MinValue;
             bool gpuMatchesVariant = false;
             for (int v = 0; v < 5; v++)
@@ -242,7 +242,7 @@ public class FamilySmokeTests
             {
                 // Censored long orbit? Exact count at a deep cap.
                 var (br, bi) = FractalOracle.PixelParameter(def.DefaultCenterX,
-                    def.DefaultCenterY, def.DefaultSpan, x, y, 320, 180, bits);
+                    def.DefaultCenterY, def.DefaultSpan, x, y, 320, 180, bits, "burningship");
                 int deep = FractalOracle.EscapeCount("burningship", br, bi, 5000);
                 witnessed = deep > 256;
             }
