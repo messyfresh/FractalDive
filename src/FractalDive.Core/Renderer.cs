@@ -89,11 +89,39 @@ public sealed class ComputeSharpRenderer : IFractalRenderer
     public Task<RenderResult> RenderAsync(RenderRequest request, CancellationToken cancellationToken = default) =>
         Task.Run(() => Render(request, cancellationToken), cancellationToken);
 
+    private PixelData[] RenderDirectFamilyFp64(RenderRequest req, CancellationToken ct,
+        int w, int h, int cap, double spanX, double spanY, int kind)
+    {
+        double cx = double.Parse(req.CenterX, CultureInfo.InvariantCulture);
+        double cy = double.Parse(req.CenterY, CultureInfo.InvariantCulture);
+        using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
+        // Dummy first buffer for the ComputeSharp capture bug (see DirectFp64Kernel).
+        using var captureFix = _device.AllocateReadOnlyBuffer(new[] { 0.0 });
+        for (int y0 = 0; y0 < h; y0 += BandRows)
+        {
+            ct.ThrowIfCancellationRequested();
+            int rows = Math.Min(BandRows, h - y0);
+            var kernel = new DirectFamilyFp64Kernel(
+                captureFix, buffer, w, h, y0, cx, cy, spanX, spanY, cap, kind);
+            _device.For(w, rows, kernel);
+        }
+        return buffer.ToArray();
+    }
+
+    private PixelData[] RenderDirectFamilyFp32(RenderRequest req,
+        int w, int h, int cap, double spanX, double spanY, int kind)
+    {
+        float cx = float.Parse(req.CenterX, CultureInfo.InvariantCulture);
+        float cy = float.Parse(req.CenterY, CultureInfo.InvariantCulture);
+        using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
+        var kernel = new DirectFamilyFp32Kernel(
+            buffer, w, h, 0, cx, cy, (float)spanX, (float)spanY, cap, kind);
+        _device.For(w, h, kernel);
+        return buffer.ToArray();
+    }
+
     private RenderResult Render(RenderRequest req, CancellationToken ct)
     {
-        if (req.FamilyId != Fractals.MandelbrotId)
-            throw new NotSupportedException($"Unsupported render family {req.FamilyId}.");
-
         lock (_gpuLock)
         {
             ct.ThrowIfCancellationRequested();
@@ -106,95 +134,168 @@ public sealed class ComputeSharpRenderer : IFractalRenderer
             string tier;
             int orbitLength = 0, precisionBits = 0;
 
-            var span = BigFloat.Parse(req.HorizontalSpan, 128);
-            if (_fp64 && span <= DeepThreshold)
+            var family = Fractals.Get(req.FamilyId);
+            if (family.Id == Fractals.MandelbrotId)
             {
-                bool preview = req.Quality == RenderQuality.Preview;
-                bool dd = !preview && span < DdThreshold;
-                precisionBits = ReferenceOrbit.PrecisionBitsForSpan(req.HorizontalSpan, w);
-                double[] orbit = dd
-                    ? ReferenceOrbit.ComputeDd(req.FamilyId, req.CenterX, req.CenterY, cap, precisionBits, out orbitLength)
-                    : ReferenceOrbit.Compute(req.CenterX, req.CenterY, cap, precisionBits, out orbitLength);
-                int last = orbitLength - 1;
-                var vertical = span * BigFloat.FromInt(h, 128) / BigFloat.FromInt(w, 128);
-                using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
-                void Bands(Action<int, int> dispatch)
+                var span = BigFloat.Parse(req.HorizontalSpan, 128);
+                if (_fp64 && span <= DeepThreshold)
                 {
-                    // A full DD band at 480 x 128 x 1500 lost the RTX 4070 device.
-                    // Bound DD work to roughly six million pixel iterations per dispatch.
-                    int band = BandRows;
-                    if (dd)
+                    bool preview = req.Quality == RenderQuality.Preview;
+                    bool dd = !preview && span < DdThreshold;
+                    precisionBits = ReferenceOrbit.PrecisionBitsForSpan(req.HorizontalSpan, w);
+                    double[] orbit = dd
+                        ? ReferenceOrbit.ComputeDd(req.FamilyId, req.CenterX, req.CenterY, cap, precisionBits, out orbitLength)
+                        : ReferenceOrbit.Compute(req.CenterX, req.CenterY, cap, precisionBits, out orbitLength);
+                    int last = orbitLength - 1;
+                    var vertical = span * BigFloat.FromInt(h, 128) / BigFloat.FromInt(w, 128);
+                    using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
+                    void Bands(Action<int, int> dispatch)
                     {
-                        long groupWork = 8L * w * Math.Max(1, cap);
-                        band = 8 * (int)Math.Clamp(6_000_000 / groupWork, 1, BandRows / 8);
+                        // A full DD band at 480 x 128 x 1500 lost the RTX 4070 device.
+                        // Bound DD work to roughly six million pixel iterations per dispatch.
+                        int band = BandRows;
+                        if (dd)
+                        {
+                            long groupWork = 8L * w * Math.Max(1, cap);
+                            band = 8 * (int)Math.Clamp(6_000_000 / groupWork, 1, BandRows / 8);
+                        }
+                        for (int y = 0; y < h; y += band)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            dispatch(y, Math.Min(band, h - y));
+                        }
                     }
-                    for (int y = 0; y < h; y += band)
+
+                    if (preview)
+                    {
+                        tier = "perturbation-rescaled-fp32";
+                        var points = new OrbitPointF[orbitLength];
+                        for (int j = 0; j < points.Length; j++)
+                            points[j] = new OrbitPointF { Re = (float)orbit[2 * j], Im = (float)orbit[2 * j + 1] };
+                        using var reference = _device.AllocateReadOnlyBuffer(points);
+                        var (mx, ex) = span.ToFloatDecomposed();
+                        var (my, ey) = vertical.ToFloatDecomposed();
+                        int exp = Math.Min(ex, ey);
+                        mx = (float)Math.ScaleB(mx, ex - exp);
+                        my = (float)Math.ScaleB(my, ey - exp);
+                        Bands((y, rows) => _device.For(w, rows, new PerturbationRescaledFp32Kernel(
+                            reference, buffer, w, h, y, mx, my, exp, cap, last)));
+                    }
+                    else if (dd)
+                    {
+                        tier = "perturbation-dd";
+                        using var reference = _device.AllocateReadOnlyBuffer(orbit);
+                        var sx = span.ToDoubleDouble();
+                        var sy = vertical.ToDoubleDouble();
+                        Bands((y, rows) => _device.For(w, rows, new PerturbationDdKernel(
+                            reference, buffer, w, h, y, sx.Hi, sx.Lo, sy.Hi, sy.Lo, cap, last)));
+                    }
+                    else
+                    {
+                        tier = "perturbation-fp64";
+                        using var reference = _device.AllocateReadOnlyBuffer(orbit);
+                        Bands((y, rows) => _device.For(w, rows, new PerturbationKernel(
+                            reference, buffer, w, h, y, spanX, spanY, cap, last)));
+                    }
+                    pixels = buffer.ToArray();
+                }
+                else if (_fp64 && req.Quality == RenderQuality.Final)
+                {
+                    tier = "direct-fp64";
+                    double cx = double.Parse(req.CenterX, CultureInfo.InvariantCulture);
+                    double cy = double.Parse(req.CenterY, CultureInfo.InvariantCulture);
+                    using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
+                    // Dummy first buffer for the kernel's ComputeSharp capture
+                    // bug (see DirectFp64Kernel). One element, never read for data.
+                    using var captureFix = _device.AllocateReadOnlyBuffer(new[] { 0.0 });
+                    for (int y0 = 0; y0 < h; y0 += BandRows)
                     {
                         ct.ThrowIfCancellationRequested();
-                        dispatch(y, Math.Min(band, h - y));
+                        int rows = Math.Min(BandRows, h - y0);
+                        var kernel = new DirectFp64Kernel(captureFix, buffer, w, h, y0, cx, cy, spanX, spanY, cap);
+                        _device.For(w, rows, kernel);
                     }
-                }
-
-                if (preview)
-                {
-                    tier = "perturbation-rescaled-fp32";
-                    var points = new OrbitPointF[orbitLength];
-                    for (int j = 0; j < points.Length; j++)
-                        points[j] = new OrbitPointF { Re = (float)orbit[2 * j], Im = (float)orbit[2 * j + 1] };
-                    using var reference = _device.AllocateReadOnlyBuffer(points);
-                    var (mx, ex) = span.ToFloatDecomposed();
-                    var (my, ey) = vertical.ToFloatDecomposed();
-                    int exp = Math.Min(ex, ey);
-                    mx = (float)Math.ScaleB(mx, ex - exp);
-                    my = (float)Math.ScaleB(my, ey - exp);
-                    Bands((y, rows) => _device.For(w, rows, new PerturbationRescaledFp32Kernel(
-                        reference, buffer, w, h, y, mx, my, exp, cap, last)));
-                }
-                else if (dd)
-                {
-                    tier = "perturbation-dd";
-                    using var reference = _device.AllocateReadOnlyBuffer(orbit);
-                    var sx = span.ToDoubleDouble();
-                    var sy = vertical.ToDoubleDouble();
-                    Bands((y, rows) => _device.For(w, rows, new PerturbationDdKernel(
-                        reference, buffer, w, h, y, sx.Hi, sx.Lo, sy.Hi, sy.Lo, cap, last)));
+                    pixels = buffer.ToArray();
                 }
                 else
                 {
-                    tier = "perturbation-fp64";
-                    using var reference = _device.AllocateReadOnlyBuffer(orbit);
-                    Bands((y, rows) => _device.For(w, rows, new PerturbationKernel(
-                        reference, buffer, w, h, y, spanX, spanY, cap, last)));
+                    tier = _fp64 ? "direct-fp32" : "direct-fp32-fallback-nofp64";
+                    float cx = float.Parse(req.CenterX, CultureInfo.InvariantCulture);
+                    float cy = float.Parse(req.CenterY, CultureInfo.InvariantCulture);
+                    using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
+                    var kernel = new DirectFp32Kernel(buffer, w, h, 0, cx, cy, (float)spanX, (float)spanY, cap);
+                    _device.For(w, h, kernel);
+                    pixels = buffer.ToArray();
                 }
-                pixels = buffer.ToArray();
             }
-            else if (_fp64 && req.Quality == RenderQuality.Final)
+            else if (family.Id == Fractals.BurningShipId)
             {
-                tier = "direct-fp64";
-                double cx = double.Parse(req.CenterX, CultureInfo.InvariantCulture);
-                double cy = double.Parse(req.CenterY, CultureInfo.InvariantCulture);
-                using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
-                // Dummy first buffer for the kernel's ComputeSharp capture
-                // bug (see DirectFp64Kernel). One element, never read for data.
-                using var captureFix = _device.AllocateReadOnlyBuffer(new[] { 0.0 });
-                for (int y0 = 0; y0 < h; y0 += BandRows)
+                // Burning Ship has no perturbation path this round (fold branch cases).
+                // A no-FP64 device falls back to the FP32 direct kernel; the tier stays
+                // "direct-fp32-burningship" on that path.
+                if (_fp64 && req.Quality == RenderQuality.Final)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    int rows = Math.Min(BandRows, h - y0);
-                    var kernel = new DirectFp64Kernel(captureFix, buffer, w, h, y0, cx, cy, spanX, spanY, cap);
-                    _device.For(w, rows, kernel);
+                    tier = "direct-fp64-burningship";
+                    pixels = RenderDirectFamilyFp64(req, ct, w, h, cap, spanX, spanY, 2);
                 }
-                pixels = buffer.ToArray();
+                else
+                {
+                    tier = "direct-fp32-burningship";
+                    pixels = RenderDirectFamilyFp32(req, w, h, cap, spanX, spanY, 2);
+                }
             }
             else
             {
-                tier = _fp64 ? "direct-fp32" : "direct-fp32-fallback-nofp64";
-                float cx = float.Parse(req.CenterX, CultureInfo.InvariantCulture);
-                float cy = float.Parse(req.CenterY, CultureInfo.InvariantCulture);
-                using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
-                var kernel = new DirectFp32Kernel(buffer, w, h, 0, cx, cy, (float)spanX, (float)spanY, cap);
-                _device.For(w, h, kernel);
-                pixels = buffer.ToArray();
+                int kind = family.Id switch
+                {
+                    Fractals.TricornId => 1,
+                    Fractals.Multibrot3Id => 3,
+                    Fractals.Multibrot4Id => 4,
+                    _ => throw new NotSupportedException($"Unsupported render family {family.Id}."),
+                };
+                var span = BigFloat.Parse(req.HorizontalSpan, 128);
+                if (!_fp64)
+                {
+                    tier = "direct-fp32-" + family.Id;
+                    pixels = RenderDirectFamilyFp32(req, w, h, cap, spanX, spanY, kind);
+                }
+                else if (span > DeepThreshold)
+                {
+                    if (req.Quality == RenderQuality.Final)
+                    {
+                        tier = "direct-fp64-" + family.Id;
+                        pixels = RenderDirectFamilyFp64(req, ct, w, h, cap, spanX, spanY, kind);
+                    }
+                    else
+                    {
+                        tier = "direct-fp32-" + family.Id;
+                        pixels = RenderDirectFamilyFp32(req, w, h, cap, spanX, spanY, kind);
+                    }
+                }
+                else
+                {
+                    tier = "perturbation-fp64-" + family.Id;
+                    precisionBits = ReferenceOrbit.PrecisionBitsForSpan(req.HorizontalSpan, w);
+                    double[] ddOrbit = ReferenceOrbit.ComputeDd(
+                        family.Id, req.CenterX, req.CenterY, cap, precisionBits, out orbitLength);
+                    int last = orbitLength - 1;
+                    var orbit = new double[orbitLength * 2];
+                    for (int j = 0; j < orbitLength; j++)
+                    {
+                        orbit[2 * j] = ddOrbit[4 * j];
+                        orbit[2 * j + 1] = ddOrbit[4 * j + 2];
+                    }
+                    using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
+                    using var reference = _device.AllocateReadOnlyBuffer(orbit);
+                    for (int y0 = 0; y0 < h; y0 += BandRows)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        int rows = Math.Min(BandRows, h - y0);
+                        _device.For(w, rows, new PerturbationFamilyKernel(
+                            reference, buffer, w, h, y0, spanX, spanY, cap, last, kind));
+                    }
+                    pixels = buffer.ToArray();
+                }
             }
             sw.Stop();
 
@@ -260,6 +361,235 @@ internal readonly partial struct PerturbationKernel(
                 break;
             }
             if (m == last) break; // reference exhausted: treat as interior
+        }
+        pixels[y * width + x] = pixel;
+    }
+}
+
+/// <summary>
+/// FP64 perturbation kernel for families with a conjugate or derivative-scaled
+/// delta recurrence (tricorn, multibrot3, multibrot4). Uses the hi-double
+/// interleaved orbit [re0, im0, re1, im1, ...].
+/// </summary>
+[ThreadGroupSize(16, 8, 1)]
+[RequiresDoublePrecisionSupport]
+[GeneratedComputeShaderDescriptor]
+internal readonly partial struct PerturbationFamilyKernel(
+    ReadOnlyBuffer<double> orbit,
+    ReadWriteBuffer<PixelData> pixels,
+    int width,
+    int height,
+    int yOffset,
+    double spanX,
+    double spanY,
+    int limit,
+    int last,
+    int kind) : IComputeShader
+{
+    private static Double2 Cmul(Double2 a, Double2 b) =>
+        new Double2(a.X * b.X - a.Y * b.Y, a.X * b.Y + a.Y * b.X);
+
+    public void Execute()
+    {
+        int x = ThreadIds.X;
+        int y = ThreadIds.Y + yOffset;
+        double cx = (((double)x + 0.5) / width - 0.5) * spanX;
+        double cy = (0.5 - ((double)y + 0.5) / height) * spanY;
+        double dr = 0, di = 0;
+        int m = 0;
+        PixelData pixel;
+        pixel.Count = limit;
+        pixel.Smooth = -1;
+        for (int n = 1; n <= limit; n++)
+        {
+            Double2 z = new Double2(orbit[2 * m], orbit[2 * m + 1]);
+            Double2 d = new Double2(dr, di);
+            Double2 dc = new Double2(cx, cy);
+            Double2 next;
+            if (kind == 1)
+            {
+                // tricorn: delta' = conj(2*Z*delta + delta^2) + dc
+                Double2 t = Cmul(z, d) * 2.0 + Cmul(d, d);
+                next = new Double2(t.X, -t.Y) + dc;
+            }
+            else if (kind == 3)
+            {
+                // multibrot3: 3*Z^2*delta + 3*Z*delta^2 + delta^3 + dc
+                Double2 z2 = Cmul(z, z);
+                Double2 d2 = Cmul(d, d);
+                next = Cmul(z2, d) * 3.0 + Cmul(z, d2) * 3.0 + Cmul(d2, d) + dc;
+            }
+            else
+            {
+                // multibrot4: 4*Z^3*delta + 6*Z^2*delta^2 + 4*Z*delta^3 + delta^4 + dc
+                Double2 z2 = Cmul(z, z);
+                Double2 z3 = Cmul(z2, z);
+                Double2 d2 = Cmul(d, d);
+                Double2 d3 = Cmul(d2, d);
+                Double2 d4 = Cmul(d2, d2);
+                next = Cmul(z3, d) * 4.0 + Cmul(z2, d2) * 6.0 + Cmul(z, d3) * 4.0 + d4 + dc;
+            }
+            dr = next.X;
+            di = next.Y;
+            m++;
+            double zr = orbit[2 * m] + dr, zi = orbit[2 * m + 1] + di;
+            double norm = zr * zr + zi * zi;
+            if (norm < dr * dr + di * di)
+            {
+                // Rebase (Heiland-Allen): pixel orbit becomes the reference.
+                dr = zr;
+                di = zi;
+                m = 0;
+            }
+            if (norm > 4)
+            {
+                pixel.Count = n;
+                pixel.Smooth = n + 1 - Hlsl.Log2(0.5f * Hlsl.Log2((float)norm));
+                break;
+            }
+            if (m == last) break; // reference exhausted: treat as interior
+        }
+        pixels[y * width + x] = pixel;
+    }
+}
+
+/// <summary>
+/// Direct FP64 iteration for family views (kind: 1 tricorn, 2 burningship,
+/// 3 multibrot3, 4 multibrot4). Carries the same dummy leading buffer as
+/// DirectFp64Kernel to work around the ComputeSharp 3.2.0 capture bug.
+/// </summary>
+[ThreadGroupSize(16, 8, 1)]
+[RequiresDoublePrecisionSupport]
+[GeneratedComputeShaderDescriptor]
+internal readonly partial struct DirectFamilyFp64Kernel(
+    ReadOnlyBuffer<double> captureFix,
+    ReadWriteBuffer<PixelData> pixels,
+    int width,
+    int height,
+    int yOffset,
+    double centerX,
+    double centerY,
+    double spanX,
+    double spanY,
+    int limit,
+    int kind) : IComputeShader
+{
+    public void Execute()
+    {
+        int x = ThreadIds.X;
+        int y = ThreadIds.Y + yOffset;
+        double fix = captureFix[0]; // token read for the capture bug above
+        double cx = centerX + fix * 0.0 + (((double)x + 0.5) / width - 0.5) * spanX;
+        double cy = centerY + (0.5 - ((double)y + 0.5) / height) * spanY;
+        double zr = 0, zi = 0;
+        PixelData pixel;
+        pixel.Count = limit;
+        pixel.Smooth = -1;
+        for (int n = 1; n <= limit; n++)
+        {
+            double nzr, nzi;
+            if (kind == 1)
+            {
+                nzr = zr * zr - zi * zi + cx;
+                nzi = -2 * zr * zi + cy;
+            }
+            else if (kind == 2)
+            {
+                double a = zr < 0 ? -zr : zr;
+                double b = zi < 0 ? -zi : zi;
+                nzr = a * a - b * b + cx;
+                nzi = 2 * a * b + cy;
+            }
+            else if (kind == 3)
+            {
+                double r2 = zr * zr, i2 = zi * zi;
+                nzr = r2 * zr - 3 * zr * i2 + cx;
+                nzi = 3 * r2 * zi - i2 * zi + cy;
+            }
+            else
+            {
+                double r2 = zr * zr, i2 = zi * zi;
+                nzr = r2 * r2 - 6 * r2 * i2 + i2 * i2 + cx;
+                nzi = 4 * r2 * zr * zi - 4 * zr * i2 * zi + cy;
+            }
+            zr = nzr;
+            zi = nzi;
+            double norm = zr * zr + zi * zi;
+            if (norm > 4)
+            {
+                pixel.Count = n;
+                pixel.Smooth = n + 1 - Hlsl.Log2(0.5f * Hlsl.Log2((float)norm));
+                break;
+            }
+        }
+        pixels[y * width + x] = pixel;
+    }
+}
+
+/// <summary>
+/// Direct FP32 iteration for family previews (single-buffer shape; floats and
+/// ints are unaffected by the FP64 capture bug).
+/// </summary>
+[ThreadGroupSize(16, 8, 1)]
+[GeneratedComputeShaderDescriptor]
+internal readonly partial struct DirectFamilyFp32Kernel(
+    ReadWriteBuffer<PixelData> pixels,
+    int width,
+    int height,
+    int yOffset,
+    float centerX,
+    float centerY,
+    float spanX,
+    float spanY,
+    int limit,
+    int kind) : IComputeShader
+{
+    public void Execute()
+    {
+        int x = ThreadIds.X;
+        int y = ThreadIds.Y + yOffset;
+        float cx = centerX + (((float)x + 0.5f) / width - 0.5f) * spanX;
+        float cy = centerY + (0.5f - ((float)y + 0.5f) / height) * spanY;
+        float zr = 0, zi = 0;
+        PixelData pixel;
+        pixel.Count = limit;
+        pixel.Smooth = -1;
+        for (int n = 1; n <= limit; n++)
+        {
+            float nzr, nzi;
+            if (kind == 1)
+            {
+                nzr = zr * zr - zi * zi + cx;
+                nzi = -2 * zr * zi + cy;
+            }
+            else if (kind == 2)
+            {
+                float a = zr < 0 ? -zr : zr;
+                float b = zi < 0 ? -zi : zi;
+                nzr = a * a - b * b + cx;
+                nzi = 2 * a * b + cy;
+            }
+            else if (kind == 3)
+            {
+                float r2 = zr * zr, i2 = zi * zi;
+                nzr = r2 * zr - 3 * zr * i2 + cx;
+                nzi = 3 * r2 * zi - i2 * zi + cy;
+            }
+            else
+            {
+                float r2 = zr * zr, i2 = zi * zi;
+                nzr = r2 * r2 - 6 * r2 * i2 + i2 * i2 + cx;
+                nzi = 4 * r2 * zr * zi - 4 * zr * i2 * zi + cy;
+            }
+            zr = nzr;
+            zi = nzi;
+            float norm = zr * zr + zi * zi;
+            if (norm > 4)
+            {
+                pixel.Count = n;
+                pixel.Smooth = n + 1 - Hlsl.Log2(0.5f * Hlsl.Log2(norm));
+                break;
+            }
         }
         pixels[y * width + x] = pixel;
     }
