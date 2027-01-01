@@ -106,6 +106,10 @@ public class DdOrbitTests
         var one = BigFloat.FromInt(1, 128);
         Assert.Equal(2, FractalOracle.EscapeCount("burningship", -one, one, 10));
         Assert.Throws<ArgumentException>(() => FractalOracle.EscapeCount("unknown", one, one, 10));
-        Assert.Throws<NotSupportedException>(() => ReferenceOrbit.ComputeDd("burningship", "0", "0", 10, 128, out _));
+        // Round 12: Burning Ship gained fold-aware perturbation, so ComputeDd
+        // no longer throws for it — the orbit is computed like every family's
+        // (this assertion previously pinned the Round 4 direct-only contract).
+        var bsOrbit = ReferenceOrbit.ComputeDd("burningship", "0", "0", 10, 128, out int bsCount);
+        Assert.True(bsCount >= 1 && bsOrbit.Length == bsCount * 4);
     }
 }
