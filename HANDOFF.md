@@ -484,3 +484,57 @@ Scott's report: deep zoom still goes black between renders in some places, not o
 - No palette / interior-shading changes (not authorized this round).
 - dist/zip NOT republished: the exhaustion fix is in source + tests; the published build still has the pre-fix final tier. Scott's parked view is unaffected either way (its final was 0% black before the fix too).
 
+
+## Round 10 -- Smart previews (Scott's choice) + Round 9 orbit fix republished
+
+**Date:** Jan 1, 2027 (afternoon) **Machine:** SCOTT-DESKTOP (RTX 4070) **Status:** COMPLETE. Smart-preview policy implemented in Core, wired into both view models, regression-tested, live-verified in Scott's parked halo on the published build, and republished (dist + zip). The Round 9 reference-orbit bailout fix (`6bae409`, previously source-only) ships in this build.
+
+### Mechanism (Core: `PreviewPolicy` / `SmartPreview`, src/FractalDive.Core/PreviewPolicy.cs)
+
+- **Initial preview cap** = half the final cap, floored at the old flat 400, never above the final cap (final 1776 -> 888; final 1000 -> 500; final 256 -> 256).
+- **Saturation** = fraction of pixels whose iteration count reached the preview cap (unresolved), measured on the iteration counts, never on colors. Threshold **0.5**.
+- **Auto-deepen:** while saturated and below the final cap, the preview re-renders at a doubled cap (at most `MaxDeepenSteps` = 4 steps, hard stop at the final cap) inside the same render generation. Only the terminal preview is presented, so a saturated intermediate never reaches the screen -- Round 8's transform keeps the previous frame up meanwhile.
+- **Terminal states:** resolved (saturation < 0.5); cap == final cap (genuinely interior at the final cap is legitimate and dark); or the step bound is exhausted.
+- Round 8 behavior preserved: coalescing, fill-before-swap, previews-only during gestures, final at full cap at gesture end.
+- Applied to BOTH view models: `MainViewModel` (explorer) and `LabViewModel` (the Lab had the identical flat-400 cap; fixed with the same shared policy for consistency).
+
+### Tests: 203/203, twice consecutively (183 prior + 20 new)
+
+- `PreviewPolicyTests` (Codex, CPU-only, 16 tests): cap-formula cases + never-exceeds-final sweep, ladder cases, saturation math, fake-delegate loop contract (never-saturated = exactly 1 render at 888; always-saturated = renders at [888, 1776], 1 deepen step, terminal at the final cap), cancellation.
+- `Round10SmartPreviewTests` (coordinator, GPU, 4 tests):
+  - `ParkedView_SmartPreviewResolvesHalo` -- Scott's exact view at app preview size (640x360): CapUsed 888, terminal saturation < 0.5, black fraction < 0.05 (was 1.0000), classification flips vs the final tier <= 1% of 1,600 samples.
+  - `QuickShallowView_NoDeepenStaysFast` -- default framing at final cap 1000: CapUsed 500, 0 deepen steps (true interior ~0.22 < threshold), loose 10 s timing bound (actual: the ~10 ms class).
+  - `InteriorView_DeepensToFinalCapAndStaysDark` -- cardioid-interior view (span 0.25): deepens to CapUsed 1776 within the step bound, interior/black fractions > 0.95 (legitimately dark, terminates).
+  - `Neighborhood_SmartPreviewsAreNotBlack` -- all 8 Round 9 neighborhood views (+/-2 spans in x/y; spans x10, x100, /10, /100): smart-preview black fraction < 0.05 in every one (all were 1.0000 at the flat cap).
+
+### Live verification (published build, UIAutomation + SendInput in Scott's interactive session)
+
+Seeded snapshot 1717's exact scene via `--seed-scene`, launched the published `dist\FractalDive\FractalDive.App.exe`, and drove a continuous wheel train deeper into the halo. Captures in `C:\Projects\FractalDive-tools\` (stats: distinct colors / % pure black, every-3rd-pixel sampling of the canvas):
+
+| Capture | Span | App status | Distinct colors | Pure black |
+|---|---|---|---|---|
+| round10-0-parked-settled.png | 7.50e-13 | Ready - perturbation-fp64 | 4,646 | 0.00% |
+| round10-1-mid-gesture.png | 2.51e-13 | Drawing... | 44,487 | 0.00% |
+| round10-2-mid-gesture.png | 5.84e-14 | Drawing... | 29,064 | 0.00% |
+| round10-3-mid-gesture.png | 1.36e-14 | Drawing... | 39,250 | 0.00% |
+| round10-4-settled-deep.png | 1.36e-14 | Ready - perturbation-dd | 1,486 | 0.00% |
+
+All three mid-gesture captures were taken while the app was still Drawing: the screen showed the halo's actual colors throughout the dive, where the pre-fix build showed 1 color / 100% black at this view.
+
+### Publish + state
+
+- `dotnet publish` (Release, win-x64, self-contained) -> `dist\FractalDive` (236 files); zip refreshed (`C:\Projects\FractalDive-tools\FractalDive-win-x64.zip`, 82,696,833 bytes). Desktop shortcut target unchanged. This build also carries the Round 9 orbit fix.
+- State: pre-drive DB backed up to `FractalDive-tools\round10-state-backup.db` (+ wal). Drive history: seed = entry 307, dive = entries 308-310, reset = entry 311 (default view committed), app closed gracefully (CloseMainWindow), verification scheduled task deleted, no app processes left. Scott's parked scene remains in history (entry 295) and his full history is intact (200 entries, at the prune cap).
+- Note: after the drive's reset, Scott used the app himself -- entry 312 (his zoom to span 1.4066) is the current session scene as of this writing. Left untouched deliberately: it is his place, and the parked scene is one filmstrip click away.
+
+### Delegation
+
+- **Codex** (commit `8494738`): `src/FractalDive.Core/PreviewPolicy.cs` (PreviewPolicy + SmartPreview + SmartPreviewResult) and `tests/FractalDive.Tests/PreviewPolicyTests.cs`, from the coordinator's written spec (API and semantics fixed in the spec). First launch failed -- the npm shim split the multiline prompt argument; the working route was `codex exec - ... < spec.md` (prompt via stdin). Coordinator read the produced files line-by-line against the spec: exact; both projects built 0/0 in Codex's run.
+- **OpenCode** (commit `58a7776`): the two view-model wirings (`MainViewModel`, `LabViewModel`) from a written spec with exact replacement blocks (`opencode run < spec.md`). Coordinator reviewed the full diff: exactly the specified hunks, nothing else.
+- **Coordinator** (commit `36b29f8` + this entry): mechanism design, the GPU regression tests, build/test gates, publish + zip, the live drive (script `round10-drive.ps1`, preserved in FractalDive-tools), state backup/inspection, and this log.
+
+### Gaps / notes, plainly
+
+- The published (WinExe) build's headless hooks (`--inspect-db`) produced no output file when invoked directly over SSH this round; the Debug build's hooks (same store code, the prior rounds' practice) were used for seed/dump/inspect. The published exe itself was driven interactively for all rendering verification.
+- The 0.5 saturation threshold and half-of-final initial cap are first-cut policy values: they resolve Scott's halo in a single pass and keep quick views to a single render. A region whose counts cluster just under the final cap costs one deepen step that lands on the final cap -- correct, just a slower preview for that frame.
+- The Lab's smart preview is covered by the shared-policy unit tests and the build, but has no Lab-specific GPU regression test and was not live-driven this round.
