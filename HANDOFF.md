@@ -324,3 +324,67 @@ Fresh build launched in the interactive session (scheduled task + PrintWindow): 
 - `abs()` is omitted **by design** (see above); transcendental functions are out of v1 per Astra §8. Julia mode remains the first fast-follow (Round 4 note stands).
 - The parser's depth cap is tree depth (Codex's literal reading of the brief): a pathological flat sum of ~90 one-digit terms can be rejected as "too complicated" even though it would run fine. Cameron's real equations are nowhere near this; noted, not worth loosening the cap for.
 - The 660 px verification window clips the Lab's bottom-right status cluster too (same pre-existing narrow-window layout gap as the main view).
+
+## Round 7 - Hardening, packaging, definition of done
+
+**Status: COMPLETE - first release.** Tests **171/171** (169 pre-existing + 2 new FFmpeg-message tests). Build 0 warnings / 0 errors, in the working tree AND in a fresh clone.
+
+### Delegation (who produced what; coordinator verified everything below independently)
+- **Codex** (commits `e48ff92`, `b6b6c2b`): the plain-language FFmpeg/ffprobe-missing messages in `FfmpegLocator` (used by both `MovieJob` throw sites) + `FfmpegLocatorMessageTests`; MovieCheck `--quality preview|final`; RendererCheck `--ladder` rung filter (unknown label exits 2). Verified by coordinator: full diff review, own build + test runs, own harness runs.
+- **OpenCode** (commit `ff8f92f`): the README accuracy pass + "Run it / Build it" section (only README.md touched). Verified by coordinator line-by-line against the shipped facts.
+- **Coordinator** (commits `eda52cc` + this entry): `dist/` gitignore line, the whole regression matrix, packaging (publish, zip, shortcut), the fresh-state end-to-end, all screenshots, and this entry.
+
+### The FFmpeg-missing message (brief item: plain and instructive)
+When FFmpeg is absent, a movie attempt now ends with status text a parent can act on. The message (FfmpegLocator.MissingFfmpegMessage, surfaced via "Movie didn't work - ..." in the panel): *"Making movies requires a free program called FFmpeg. FractalDive looked for ffmpeg.exe next to the app, in C:\FFMPEG\bin, and on the system PATH but couldn't find it. Install FFmpeg (for example, the free full build from gyan.dev). Put ffmpeg.exe in C:\FFMPEG\bin or next to FractalDive, then try making the movie again. You can still explore fractals without it."* The ffprobe variant mirrors it. Two tests lock the contract (mentions FFmpeg/ffprobe, C:\FFMPEG\bin, PATH; the old cryptic "(bundled, ..." fragment is gone). On this machine the flow finds `C:\FFMPEG\bin\ffmpeg.exe` (recorded in the Round 7 movie's job log).
+
+### Regression matrix (all run by the coordinator this round)
+- **Fresh clone** (`git clone` from GitHub into `freshclone-round7` at `ff8f92f`): `dotnet build` 0/0; `dotnet test` **171/171**.
+- **Working tree:** build 0/0; test 171/171. One transient: the first full-suite run failed `LabCrashKilledMidTransaction...` once (170/171); the test then passed 3/3 in isolation and the full suite passed 171/171 on re-run. Nothing in this round's diff touches that path (it is the timing-sensitive process-kill crash test); recorded as a flake with the re-run evidence, not hidden.
+- **RendererCheck default mode:** BAD_VIEWS=0 (spans 3e-3 / 3e-6 / 3e-9 / 3e-12 + both direct views; the single span-3e-6 graze, gpu 704 vs oracle 705, is the documented tolerance case from Rounds 2-4).
+- **Ladder spot-rungs** (`RendererCheck --ladder "1e6,1e50"`): 1e6 - preview 170.6 ms, final 1965.7 ms, 600 samples, 0 mismatches; 1e50 - preview 146.0 ms, final (perturbation-dd) 192,685.9 ms, 600/600 escaped, 0 mismatches. LADDER-DONE badRungs=0. (Gotcha worth remembering: in PowerShell the filter argument MUST be quoted - unquoted `1e6` is parsed as the number 1000000 and the harness correctly rejects it as an unknown label.)
+- **Movie discipline:** frame-count discipline is locked by the MoviePlan tests (in the 171); the harness cancel run repeated Round 5's result exactly: `MovieCheck cancel` - cancelled at 3 s, stopped by 3.3 s, 1 frame, 0 mp4s, 0 partials, log present, CANCEL-PASS.
+- **Lab isolation:** the Round 6 isolation suite (row-stable, byte-stable SHA-256, Lab-DB crash) is in the 171 and green; the fresh-state run below re-proved isolation end-to-end at the app level.
+
+### Fresh-state end-to-end (Cameron's first run, simulated)
+The pre-Round-7 state was MOVED (not deleted) to `C:\Projects\FractalDive-tools\state-backup-round7\` (the LocalAppData folder incl. state.db + lab-state.db, and the old portable backup). With zero state present:
+1. **Launch** - default Mandelbrot view renders (capture `round7-fresh-default.png`: 597 distinct sampled colors, 84.81% non-black); `--dump-state` = `-0.5|0|3.5|rainbow|mandelbrot` exactly.
+2. **Zoom to Seahorse** - seeded via the app's own hook (`--seed-scene -0.743643887037151 0.131825904205330 0.0000035 rainbow mandelbrot`); dump confirms the seeded strings verbatim.
+3. **Short real movie via the Core engine** - `MovieCheck acceptance --quality preview`: 150 frames, 1920x1080, Seahorse x32 dive, NVENC, **60.4 s wall** (estimate 61.0 s), ffprobe sweep clean (h264, yuv420p, 30/1, 150 frames, 5.000 s). File: `C:\Users\messy\Videos\FractalDive\FractalDive-20270101-073928-zoom1000000to32000000.mp4` (4,750,909 bytes) + job log naming `C:\FFMPEG\bin\ffmpeg.exe`. The final-tier path was not re-run (nothing in it changed since Round 5's two 341.7 s acceptance movies).
+4. **Equation Lab** - launched, and this time the Lab was driven through its real UI elements via UIAutomation: clicked "Equation Lab", typed `z^3-z+c` into the equation box, clicked "Try It"; the status read **"Now showing: z^3 - z + c"** and the green line "Showing your new equation: z^3 - z + c" (capture `round7-lab.png`: the cubic's three-fold fractal rendered); clicked "Back to Fractals".
+5. **Force-kill + relaunch** - after the kill, relaunch restored the deep Seahorse view: `round7-restored-deep.png` is **pixel-identical** to the pre-kill capture (mean abs RGB diff 0, 0.00% of 32,850 sampled pixels differ; both 1053 distinct / 78.24% non-black), and `--dump-state` after the whole sequence is byte-identical to the seeded dump - the Lab visit and the kill moved the main scene by zero characters.
+6. **Reset** - E2E state wiped; a fresh launch + graceful close leaves a clean default state (dump = default; portable backup regenerated, 40,960 bytes). The moved-aside pre-Round-7 state stays in `state-backup-round7` and was NOT restored, per the brief.
+
+### Packaging
+- `dotnet publish src\FractalDive.App -c Release -r win-x64 --self-contained` (folder publish, not single-file) into `dist\FractalDive\`: 236 files, 246,232,866 bytes; `dist/` is now gitignored (commit `eda52cc`). Zip: `C:\Projects\FractalDive-tools\FractalDive-win-x64.zip`, 82,688,481 bytes.
+- **Published exe verified live**: launched `dist\FractalDive\FractalDive.App.exe` in the interactive session - default view rendered (597 distinct / 84.81%; capture `round7-published.png`, visually confirmed: full toolbar, family row, palettes, filmstrip with the x1 home thumbnail), closed gracefully.
+- **Shortcut**: "FractalDive" on the Desktop, target = the published exe, verified by read-back. Note: this machine's Desktop and Documents folders are OneDrive-redirected, so the shortcut physically sits at `C:\Users\messy\OneDrive\Desktop\FractalDive.lnk` (the shell-visible Desktop) and the portable backup at `OneDrive\Documents\FractalDive\state-backup.db`; a first shortcut attempt aimed at `%USERPROFILE%\Desktop` silently wrote nothing because that folder does not exist here.
+- FFmpeg stays external by design (see the decision in the checklist): nothing to bundle, nothing licensed into the package; on a PC without `C:\FFMPEG\bin`, dropping ffmpeg.exe beside the exe is the first place the locator looks.
+
+### Definition of Done (plan Part 3, first-release list + Round 7 items)
+**Tally: 13 DONE, 4 PARTIAL, 4 NOT DONE BY DESIGN (Scott's morning list).**
+- DONE - Mandelbrot with verified deep zoom (Round 4 ladder; Round 7 spot-rungs re-run clean).
+- DONE - Responsive preview/refine (rescaled-FP32 preview ~0.15 s at deep rungs; progressive refinement since Round 3).
+- DONE - Cursor zoom + wheel-speed slider + pan (code/state-verified, live-rendered every round; physical mouse feel is Scott's item below).
+- DONE - Stop / Home / Undo / Redo (plus Reset View as a normal reversible button, per Scott's decision).
+- DONE - Automatic recovery (kill tests Rounds 3, 4, 7 - string-exact; Round 7 also pixel-identical).
+- DONE - Recent-places filmstrip with thumbnails.
+- DONE - Named saved spots (never pruned; delete is the app's only confirmation).
+- DONE - Several palettes with smooth coloring (5 palettes; instant recolor from cached iterations).
+- PARTIAL - Auto + manual detail: the automatic iteration policy is built and shown in the UI; a manual iteration override control was not built.
+- PARTIAL - A few verified famous locations: per-family curated default views exist and the Seahorse Valley anchor is verified end-to-end (ladder, movies, E2E), but a named famous-places list inside the app was not built; Save Spot covers personal places.
+- DONE - Equation Lab (Round 6; Round 7 drove it through the real UI).
+- DONE - Offline 1080p30 MP4 from the current view to a clicked point, with progress + big Cancel (Round 5 acceptance x2 + Round 7 preview movie + cancel re-check).
+- DONE - Portable backups outside package storage (Documents\FractalDive\state-backup.db via VACUUM INTO, on clean exit + every 5 min; regenerated from the clean final state this round).
+- PARTIAL - Restore-into-clean-profile: the backup is a complete state DB and the suite has a backup round-trip test, and crash/kill restore from the live state is proven; but there is no in-app "restore from backup" action - restoring a backup today is a file copy over state.db.
+- PARTIAL - Save-destination failure is visible, never silent: movie encode/publish failures surface in the panel and the per-movie log; the periodic state-backup failure path is deliberately swallowed (MainViewModel.SaveBackup) so a backup hiccup can never take the app down - a recorded trade-off, not an oversight.
+- DONE - Packaging for Cameron's PC: self-contained folder + zip, double-click to run, no installer / no Store / no admin; Desktop shortcut in place on Scott's PC.
+- DONE (decision) - FFmpeg bundling license check: FFmpeg is NOT bundled (external tool, separately installed), so no FFmpeg license obligations ship with the package; our own code is MIT.
+
+### Scott's morning list (NOT DONE BY DESIGN - these need Scott / Cameron / the other PC)
+- Hands-on mouse/keyboard pass at an unlocked desktop: drag-pan feel, wheel-zoom feel (incl. fast-spin behavior), button clicks, spot save/delete flow. (Round 7 narrowed this: the Lab flow was driven via real UI elements with UIAutomation, but no physical mouse has touched the app yet.)
+- KineMaster import / trim / re-export test of an MP4 on Cameron's editing device - a fresh sample is waiting in `Videos\FractalDive` (the Round 7 preview movie), next to Round 5's two full-quality ones.
+- Install on Cameron's PC: copy `dist\FractalDive` (or unzip `FractalDive-win-x64.zip`) and double-click; add FFmpeg there only if he wants movies on that machine.
+- Cameron's PC facts still unrecorded: exact GPU model / driver version and his mouse model (wheel-tilt behavior) - worth capturing on install day.
+
+### Final state (as left by this round)
+Clean default state DB (fresh, default view; dump verified), portable backup regenerated, app closed, no stray processes, no leftover scheduled tasks (all FractalDiveR7* tasks removed), published build + zip + Desktop shortcut in place, working tree clean and pushed.
