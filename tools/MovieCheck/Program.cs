@@ -72,6 +72,33 @@ if (mode == "acceptance")
     return result.Success ? 0 : 1;
 }
 
+if (mode == "frames")
+{
+    // Render the acceptance plan's frames 0 / 74 / 149 directly and save
+    // PNGs, for comparison against frames extracted from the encoded MP4
+    // (the plan gate: first/middle/last frames match the planned scenes).
+    string outDir = Arg("--out", @"C:\Projects\FractalDive-tools");
+    Directory.CreateDirectory(outDir);
+    var scene = Scene("-0.743643887037151", "0.131825904205330", "0.0000035");
+    var cam = FractalCamera.FromScene(scene);
+    var endCam = FractalCamera.FromValues(cam.CenterX, cam.CenterY,
+        cam.Span / BigFloat.FromInt(32, cam.Precision));
+    var plan = MoviePlan.FromCamera(cam, scene, 1440, 270, 1920, 1080,
+        fps: 30, frameCount: 150,
+        MovieCameraPolicy.KeepClickedPointAtScreenPosition, endCam.SpanString);
+    var renderer = new ComputeSharpRenderer();
+    foreach (int i in new[] { 0, 74, 149 })
+    {
+        var req = plan.RequestAt(i, RenderQuality.Final);
+        var result = await renderer.RenderAsync(req);
+        var bgra = Palettes.ColorizeToArray(result.Counts, result.Smooth, req.IterationCap, scene.PaletteId);
+        string path = Path.Combine(outDir, $"round5-plan-frame{i}.png");
+        await File.WriteAllBytesAsync(path, PngWriter.EncodeBgra(1920, 1080, bgra));
+        Console.WriteLine($"FRAME {i} tier={result.Stats.Tier} ms={result.Stats.RenderMs:F0} -> {path}");
+    }
+    return 0;
+}
+
 if (mode == "cancel")
 {
     string outDir = Arg("--out", Path.Combine(Path.GetTempPath(), "FractalDiveMovieCheck", "cancel"));
