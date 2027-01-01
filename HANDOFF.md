@@ -78,3 +78,16 @@ Running log of the build, round by round. Each entry records what was done, the 
 - **GPU interop is SUPPORTED on this machine**: `TryGetCompositionGpuInterop()` returned a live instance (DeviceLuid 0x185C4, IsLost=False). But it is **D3D11-flavoured**: D3D11 shared-handle textures import with KeyedMutex sync; Vulkan/D3D12 handle types report no synchronization support. A D3D12 renderer would need one extra GPU-side copy into a D3D11 shared texture to use it.
 - **Fallback (staged copy) measured**: WriteableBitmap 1920Ã—1080 fill (lock + copy of an 8.29 MB frame) median **0.12 ms** over 30 frames â€” CPU cost negligible. GPU readback cost is inside the Task C frame times.
 - **Round 3 presentation plan: staged copy (readback â†’ WriteableBitmap) for v1**; D3D11 shared-texture interop kept as a known-available optimization.
+
+### Task C â€” Perturbation kernel bake-off (Codex implemented, coordinator verified)
+
+- Codex implemented both spikes under `spikes/` (shared double-double reference-orbit + System.Decimal checker via linked files; separate `PerturbationSpike.sln`, net10.0-windows): ComputeSharp 3.2.0 and Vortice.Direct3D12 3.9.0 + hand-written HLSL. Evidence: `spikes/RESULTS.md`, `spikes/README.md`.
+- Headline runs (coordinator independently reproduced after a fresh Release rebuild): correctness 600/600 samples matched for BOTH backends at the specified 1e12 view; latency incl. readback â€” ComputeSharp median 3127.4 ms, Vortice 3124.6 ms (0.09% apart).
+- **Coverage caveat found in verification:** the specified view is all-interior (every pixel count=1500), so the headline run exercises no escapes. Coordinator supplementary runs (scratch copy outside the repo, repo constants untouched, checker instrumented for escaped-sample counts): span 3e-3 â†’ 600 escaped, 0 mismatches; 3e-6 â†’ 214 escaped, 1 mismatch identical in both backends (pixel (416,135): GPU 704 vs oracle 705 â€” escape-threshold graze, the pre-declared explained boundary case); 3e-9 â†’ 591 escaped, 0 mismatches. At 3e-9 the pixel pitch (â‰ˆ1.6e-12) is far below FP32 resolution, so exact matches prove genuine FP64 perturbation â€” including that ComputeSharp 3.2.0's FP64 support is real.
+- FP64 cost reality: ~3.1 s per 1080p frame worst-case (all-interior, 1500 iterations, consumer FP64 1/64 rate). The FP64 kernel is the correctness baseline; the interactive path needs the FP32/rescaled fast path + progressive refinement (Astra Â§4) in later rounds.
+
+### GATE G1 â€” Engine decision (recorded in docs/decisions/G1-engine.md)
+
+- **Interactive engine: ComputeSharp.** Correctness gate passed by both; latency is a tie (0.09% << the pre-registered 25% band); tie-break on integration/maintainability goes to ComputeSharp (C#-native; Task D's presentation is a staged copy either way, so Vortice's low-level control buys nothing).
+- **Presentation: staged copy (readback â†’ WriteableBitmap) for v1**; D3D11 shared-texture interop documented as available if ever needed.
+- **Export engine: the same custom renderer.** FractalShark is NOT integrated; any future integration is **REQUIRES SCOTT â€” GPLv3 decision**.

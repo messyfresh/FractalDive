@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/*.cs" Link="Shared/%(Filename)%(Extension)" />
+    <PackageReference Include="Microsoft.Direct3D.DXC" GeneratePathProperty="true" Version="1.10.2611.19" />
+    <PackageReference Include="Vortice.Direct3D12" Version="3.9.0" />
+    <PackageReference Include="Vortice.DXGI" Version="3.9.0" />
+  </ItemGroup>
+
+
+  <Target Name="CompileKernel" AfterTargets="Build">
+    <Exec Command="&quot;$(PkgMicrosoft_Direct3D_DXC)\build\native\bin\x64\dxc.exe&quot; -T cs_6_0 -E main -O3 -Fo &quot;$(TargetDir)Perturb.dxil&quot; Perturb.hlsl" />
+  </Target>
+</Project>
+
