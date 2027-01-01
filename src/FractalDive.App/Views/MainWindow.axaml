@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:FractalDive.App.ViewModels"
+        xmlns:views="using:FractalDive.App.Views"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         mc:Ignorable="d" d:DesignWidth="1280" d:DesignHeight="800"
@@ -23,6 +24,7 @@
         </Style>
     </Window.Styles>
 
+    <Grid>
     <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
 
         <!-- Main controls: every action is a big, word-labeled button. -->
@@ -37,6 +39,7 @@
             <Button Classes="big" Content="Save Spot" Command="{Binding SaveSpotCommand}" />
             <Button Classes="big" Content="My Spots" Command="{Binding ToggleSpotsCommand}" />
             <Button Classes="big" Content="Make Movie" Command="{Binding MakeMovieCommand}" />
+            <Button Classes="big" Content="Equation Lab" Command="{Binding EnterLabCommand}" />
         </WrapPanel>
 
         <!-- Fractal families: one big labeled button each. -->
@@ -235,5 +238,11 @@
                 </ItemsControl>
             </ScrollViewer>
         </Border>
+    </Grid>
+
+    <!-- Equation Lab: full-window overlay above the explorer. -->
+    <Border IsVisible="{Binding IsLabOpen}" Background="#FF17171A">
+        <views:LabView DataContext="{Binding Lab}" />
+    </Border>
     </Grid>
 </Window>

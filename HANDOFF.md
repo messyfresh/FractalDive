@@ -279,3 +279,48 @@ Family registry (`Fractals.cs`): per-family default view, iteration policy via t
 - The 660 px-wide verification window still clips the right-hand status cluster (pre-existing Round 3 layout gap, unchanged).
 - The job log's FFmpeg stderr tail includes progress-line spam (capped at 2000 chars); harmless, slightly noisy.
 - KineMaster import test still needs Cameron's editing device (Scott's morning list, unchanged).
+
+## Round 6 — Equation Lab: Cameron's own equations, in a sandbox that can't touch his fractals
+
+**Status: COMPLETE.** Tests **169/169** (89 pre-existing + 65 parser/compiler + 15 coordinator). Build 0 warnings / 0 errors.
+
+### Delegation
+- **Codex** (no commit): the Lab language — `EquationAst.cs`, `EquationParser.cs`, `EquationCompiler.cs` (compiler + CPU evaluator + identity matching), and `LabParserTests.cs` (65 cases). Coordinator reviewed the parser/compiler in the run logs against the brief's contract (opcode numbering, error strings, caps) before building on it. One judgment call of Codex's, accepted: the depth cap is measured as tree depth, so a very long flat sum can trip "too complicated" even though its stack stays shallow — conservative and safe.
+- **OpenCode** (no commit): the Lab UI — `LabViewModel.cs`, `LabView.axaml(.cs)`, the MainViewModel Lab plumbing (`IsLabOpen`, lazy `Lab`, EnterLab/ExitLab), MainWindow overlay + input routing, and the `Program.cs --open-lab` hook documentation. Deviations, both accepted: `PlaceholderText` instead of the obsolete `Watermark` (kept the build at 0 warnings), and message-line coloring done in code-behind per the brief's simplest-approach option.
+- **Coordinator**: `LabRenderer.cs` + the register-stack kernel probe/design, `LabSession.cs`, the two `SceneStore.cs` additions (`ClearHistory()`, `StatePaths.LabDbPath`), `LabRound6Tests.cs` (session/isolation/identity), the live-app verification, and this entry.
+
+### The language as shipped
+Variables `z`, `c`; constants `i`, `pi`, `e`; numeric literals (incl. scientific); operators `+ − * / ^` with **integer powers only** (|n| ≤ 16, optionally signed/parenthesized); parentheses; unary minus; functions `conj(...)` and `fold(...)` only — `fold` is the per-component absolute value (the Burning Ship fold). Deliberately NO `abs()`: the name is ambiguous between magnitude and fold, so the Lab makes Cameron say `fold` when he means the fold. No sin/exp/log in v1. Unicode input is normalized (U+2212/–/— → `-`, ×/· → `*`, ÷ → `/`). Caps: input ≤ 200 chars, AST ≤ 96 nodes, depth ≤ 32, emitted stack ≤ 16. The parser never throws; every rejection is a plain-language message with a character position ("Put a + - * or / between those — I can't guess."). Constant folding happens at compile time; a folded division by zero (or 0^negative) is a compile error, while a runtime non-finite result (division by a computed zero, overflow, NaN) counts as escaping at that iteration. Canonical text is produced from the folded tree, so what Cameron typed as `z^3−z+c` displays as `z^3 - z + c`.
+
+### Isolation (the hard requirement)
+Isolation is by **separate database file**: the Lab's store is `StatePaths.LabDbPath` (`lab-state.db` beside the main `state.db`); `LabSession` wraps its own `SceneStore` and every Lab scene carries FractalId `"lab"`. The Lab never opens the main DB and the main app never opens the Lab's — the boundary is construction, not convention. Proven three ways in `LabIsolationTests`:
+- **Row-stable**: a full Lab session (applies, a failed apply, gestures, undo/redo, palette change, draft edits, Lab-local prefs) leaves a seeded main store's complete API dump (current scene, history, spots, snapshot count, preferences) byte-identical as text.
+- **Byte-stable**: the main DB file's SHA-256 (and its `-wal`) is unchanged across that session, with the main store closed the whole time.
+- **Crash**: `SceneStoreCrashWriter` killed mid-transaction against the **Lab** DB path returns the Lab's last committed scene (CrashTestScenes.A) on reopen, and the main DB file hash is untouched. Lab scenes never appear in main history/spots (asserted), and Lab preferences (incl. its own wheel factor) never leak into the main store (asserted both directions).
+
+### Apply model and session behaviour
+Typing does nothing. **Try It** parses + compiles; on success the Lab switches to the new equation at its default framing (center −0.5, 0; span 3.5) with a **fresh Lab history** (history entries are views of one equation; mixing equations in one filmstrip would render the wrong fractal for old entries). On any failure the last-good equation, camera, and history are untouched — only the draft is remembered (draft and last-good equation persist in the Lab store across restarts; both covered by tests). Examples row: `z^2+c`, `z^3+c`, `z^3-z+c`, `z^4+c`, `z^2+z+c` — one tap sets the input and applies. Exiting the Lab returns to the main explorer exactly where it was left (the main session is never opened during a Lab visit; the state-level proof is the isolation suite above).
+
+### Rendering and the zoom cap
+The validated AST compiles to stack bytecode interpreted by a direct-FP64 ComputeSharp kernel. ComputeSharp 3.2.0 rejects local arrays in shaders (error CMPS0031, probed), so the kernel is a **register-stack interpreter**: 16 complex slots as named double locals with switch-based push/pop; the compiler guarantees stack depth ≤ 16 ending at exactly 1. The kernel reuses the product renderer's infrastructure (PixelData/RenderResult, banded dispatch) and the Round 3 capture-bug workaround. **No perturbation in the Lab** (Astra §7): the Lab camera is capped at span ≥ 1e-6, where a 1920-wide view's pixel pitch (~5.2e-10) is still ~6e5 double-ulps at |c| ≤ 4 — every pixel's parameter is exact far below one pixel, so direct FP64 is the ground truth and one honest kernel path serves every equation. The cap is enforced by `LabSession.ClampSpan`/`SpanAllowed` at every gesture path (tested at and around the boundary).
+
+**Identity agreement** (Lab render vs built-in family render, same view −0.5/0/span 3.5, 320×200, cap 256; graze tolerance = counts equal or within 1):
+- `z^2+c` vs mandelbrot: **64000/64000 exact (100.00%)**, 0 beyond tolerance, worst diff 0
+- `z^3+c` vs multibrot3: **64000/64000 exact (100.00%)**, 0 beyond, worst 0
+- `z^4+c` vs multibrot4: 63996/64000 exact (99.99%), **4 pixels beyond tolerance, worst diff 36** — chaotic boundary graze (the two kernels order the z⁴ arithmetic differently; on knife-edge pixels a 1-ulp difference flips the escape count), inside the test's 0.1% budget
+- `conj(z)^2+c` vs tricorn: **64000/64000 exact (100.00%)**, 0 beyond, worst 0
+- `fold(z)^2+c` vs burningship: **64000/64000 exact (100.00%)**, 0 beyond, worst 0
+- `z^3-z+c` structure check: 161 distinct escape counts, 12,114 interior / 51,886 escaped pixels — a real fractal, not a blank or saturated frame.
+
+### Bugs caught by verification this round
+- **Zero-length constants buffer**: a program like `z^2+c` has NO constants, and ComputeSharp refuses a zero-length buffer — the first Lab render threw. The renderer now pads with one dummy constant pair (never indexed). Caught by the coordinator's identity tests.
+- **Stale App output**: the same bug then appeared to persist in the live app because the App bin folder's `FractalDive.Core.dll` copy was stale (7:04) while the Tests output had the fixed one (7:09) — `dotnet test` had not refreshed the App output. A full `dotnet build` fixed the copy; the Lab then rendered live. Worth remembering: after Core changes, rebuild the solution before trusting a live-app check.
+
+### Live-app verification
+Fresh build launched in the interactive session (scheduled task + PrintWindow): `--open-lab` opens directly into the Lab showing the rendered Mandelbrot for `z^2 + c` (668 distinct sampled colors, 84.52% non-black; `C:\Projects\FractalDive-tools\round6-lab.final.png`), with Back to Fractals, the equation box, Try It, all five examples, Zoom In/Out, Stop, Undo, Redo, **Reset View as a normal visible button**, the palette row, and the wheel-speed slider — and **no movie button**. A UIAutomation probe confirmed the Lab status line reads cleanly after a render (it was this probe that exposed the stale-DLL render failure above). A default launch shows the main explorer rendering normally with the new **Equation Lab** toolbar button after Make Movie (`round6-main.final.png`). App closed gracefully after each capture; verification scheduled tasks deleted; no stray processes; desktop left at the default main view.
+
+### Honest gaps
+- **The Lab was not click-driven** (locked desktop, no input automation — same limitation as Rounds 3–5): Try It, the examples, and Back to Fractals are build-verified, diff-reviewed, and their Core paths are test-proven (LabSession apply/failure/draft tests), and the Lab's first render is screenshot-verified — but nobody has clicked Try It with a real mouse yet. First hands-on pass should type a broken equation (expect the friendly message + last-good fractal staying put) and a new one (expect the switch + default framing).
+- `abs()` is omitted **by design** (see above); transcendental functions are out of v1 per Astra §8. Julia mode remains the first fast-follow (Round 4 note stands).
+- The parser's depth cap is tree depth (Codex's literal reading of the brief): a pathological flat sum of ~90 one-digit terms can be rejected as "too complicated" even though it would run fine. Cameron's real equations are nowhere near this; noted, not worth loosening the cap for.
+- The 660 px verification window clips the Lab's bottom-right status cluster too (same pre-existing narrow-window layout gap as the main view).

@@ -21,6 +21,7 @@ sealed class Program
         //   --seed-scene X Y SPAN [PALETTE] [FAMILY]  write a scene as current + a history entry
         //   --dump-state PATH                 write "X|Y|SPAN|PALETTE|FAMILY" of the current scene
         //   --inspect-db PATH OUTFILE         dump current/history/spots of an arbitrary state DB
+        //   --open-lab                        open with the Equation Lab visible (handled by MainViewModel)
         if (args.Length >= 4 && args[0] == "--seed-scene")
         {
             using var store = StatePaths.OpenDefault();

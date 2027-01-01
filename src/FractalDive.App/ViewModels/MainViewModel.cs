@@ -106,6 +106,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private string _saveSpotName = "";
     [ObservableProperty] private bool _isDeleteConfirmOpen;
     [ObservableProperty] private bool _isMovieOpen;
+    [ObservableProperty] private bool _isLabOpen;
+    [ObservableProperty] private LabViewModel? _lab;
     [ObservableProperty] private bool _isPickingMovieTarget;
     [ObservableProperty] private bool _movieTargetChosen;
     [ObservableProperty] private bool _moviePolicyCenter;
@@ -181,6 +183,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             _backupTimer.Start();
         }
         _initializing = false;
+
+        // Headless verification hook: open the app with the Equation Lab
+        // visible (driven via Program.StartupArgs like the CLI hooks).
+        if (Program.StartupArgs.Contains("--open-lab"))
+            EnterLab();
     }
 
     // ---------------- scene helpers ----------------
@@ -743,6 +750,38 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         IsDeleteConfirmOpen = false;
     }
 
+    // ---------------- equation lab ----------------
+
+    [RelayCommand]
+    private void EnterLab()
+    {
+        FinalizePendingGesture();
+        _store.SaveScene(CurrentSceneSnapshot());
+        StopAnimation(commit: false);
+        // Cancel any in-flight explorer render: the Lab has its own renderer.
+        Interlocked.Increment(ref _generation);
+        _renderCts?.Cancel();
+        Lab ??= new LabViewModel(_wheelFactor, ExitLab);
+        IsLabOpen = true;
+    }
+
+    /// <summary>The Lab's onExit target: hide the overlay and redraw the explorer where it was.</summary>
+    public void ExitLab()
+    {
+        IsLabOpen = false;
+        RequestRender();
+    }
+
+    public void LabUndo()
+    {
+        if (IsLabOpen) Lab?.UndoCommand.Execute(null);
+    }
+
+    public void LabRedo()
+    {
+        if (IsLabOpen) Lab?.RedoCommand.Execute(null);
+    }
+
     // ---------------- movie ----------------
 
     [DllImport("user32.dll")] private static extern bool MessageBeep(uint uType);
@@ -1137,6 +1176,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         _renderCts?.Cancel();
         _movieCts?.Cancel();
         _estimateCts?.Cancel();
+        Lab?.Dispose();
         _store.Dispose();
     }
 }

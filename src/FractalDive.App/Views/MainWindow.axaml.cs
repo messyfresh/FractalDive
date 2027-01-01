@@ -117,12 +117,12 @@ public partial class MainWindow : Window
         var kind = e.GetCurrentPoint(this).Properties.PointerUpdateKind;
         if (kind == PointerUpdateKind.XButton1Pressed)
         {
-            _vm.UndoCommand.Execute(null);
+            if (_vm.IsLabOpen) _vm.LabUndo(); else _vm.UndoCommand.Execute(null);
             e.Handled = true;
         }
         else if (kind == PointerUpdateKind.XButton2Pressed)
         {
-            _vm.RedoCommand.Execute(null);
+            if (_vm.IsLabOpen) _vm.LabRedo(); else _vm.RedoCommand.Execute(null);
             e.Handled = true;
         }
     }
@@ -131,8 +131,51 @@ public partial class MainWindow : Window
     {
         if (_vm is null) return;
         var focused = FocusManager?.GetFocusedElement();
-        if (focused is TextBox) return; // typing a spot name: leave keys alone
         const double step = 60;
+        if (_vm.IsLabOpen)
+        {
+            if (focused is TextBox) return; // typing an equation: leave keys alone
+            var lab = _vm.Lab;
+            switch (e.Key)
+            {
+                case Key.Space when focused is not Button:
+                    lab?.StopCommand.Execute(null);
+                    e.Handled = true;
+                    break;
+                case Key.Escape:
+                    _vm.ExitLab();
+                    e.Handled = true;
+                    break;
+                case Key.Left:
+                    lab?.PanByKeys(-step, 0);
+                    e.Handled = true;
+                    break;
+                case Key.Right:
+                    lab?.PanByKeys(step, 0);
+                    e.Handled = true;
+                    break;
+                case Key.Up:
+                    lab?.PanByKeys(0, -step);
+                    e.Handled = true;
+                    break;
+                case Key.Down:
+                    lab?.PanByKeys(0, step);
+                    e.Handled = true;
+                    break;
+                case Key.OemPlus:
+                case Key.Add:
+                    lab?.ZoomInCommand.Execute(null);
+                    e.Handled = true;
+                    break;
+                case Key.OemMinus:
+                case Key.Subtract:
+                    lab?.ZoomOutCommand.Execute(null);
+                    e.Handled = true;
+                    break;
+            }
+            return;
+        }
+        if (focused is TextBox) return; // typing a spot name: leave keys alone
         switch (e.Key)
         {
             case Key.Space when focused is not Button:

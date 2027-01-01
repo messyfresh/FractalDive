@@ -1,0 +1,120 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FractalDive.App.ViewModels"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d" d:DesignWidth="1280" d:DesignHeight="800"
+             x:Class="FractalDive.App.Views.LabView"
+             x:DataType="vm:LabViewModel">
+
+    <UserControl.Styles>
+        <Style Selector="Button.big">
+            <Setter Property="MinHeight" Value="42" />
+            <Setter Property="FontSize" Value="15" />
+            <Setter Property="Padding" Value="14,6" />
+            <Setter Property="Margin" Value="3" />
+        </Style>
+    </UserControl.Styles>
+
+    <Grid RowDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto">
+
+        <!-- Top row: leave the Lab, and what equation is on screen. -->
+        <DockPanel Grid.Row="0" Margin="6,6,6,0" LastChildFill="True">
+            <Button DockPanel.Dock="Left" Classes="big" Content="Back to Fractals"
+                    Command="{Binding BackToFractalsCommand}" />
+            <TextBlock Text="{Binding CurrentEquationText}" FontSize="16"
+                       VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap" />
+        </DockPanel>
+
+        <!-- Equation entry: type your own, then Try It (or press Enter). -->
+        <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="9,4,9,0">
+            <TextBox Grid.Column="0" x:Name="EquationBox" FontSize="20"
+                     Text="{Binding EquationInput}"
+                     PlaceholderText="Type your own equation — like z^3 + c"
+                     VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="big" Content="Try It"
+                    Command="{Binding TryItCommand}" />
+        </Grid>
+
+        <!-- Examples: one tap tries one. -->
+        <DockPanel Grid.Row="2" Margin="9,4,9,0" LastChildFill="True">
+            <TextBlock DockPanel.Dock="Left" Text="Try one of these:" FontSize="15"
+                       VerticalAlignment="Center" Margin="0,0,8,0" />
+            <ItemsControl ItemsSource="{Binding ExampleList}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <WrapPanel />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:ExampleItem">
+                        <Button Command="{Binding SelectCommand}" Margin="3" Padding="12,6">
+                            <TextBlock Text="{Binding Text}" FontSize="15" />
+                        </Button>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </DockPanel>
+
+        <!-- Message line: error / success text (color set in code-behind on IsError). -->
+        <TextBlock Grid.Row="3" x:Name="MessageBlock" Text="{Binding MessageText}"
+                   TextWrapping="Wrap" FontSize="15" Margin="9,4,9,0" />
+
+        <!-- Lab canvas: pointer/wheel/double-tap wired in code-behind. -->
+        <Grid Grid.Row="4" x:Name="LabCanvasHost" Background="Black" Focusable="True" Margin="0,6,0,0">
+            <Image x:Name="LabImage" Stretch="Fill"
+                   Source="{Binding CurrentBitmap}"
+                   RenderTransformOrigin="0,0" />
+        </Grid>
+
+        <!-- Controls row under the canvas. -->
+        <WrapPanel Grid.Row="5" Margin="6,6,6,0">
+            <Button Classes="big" Content="Zoom In" Command="{Binding ZoomInCommand}" />
+            <Button Classes="big" Content="Zoom Out" Command="{Binding ZoomOutCommand}" />
+            <Button Classes="big" Content="Stop" Command="{Binding StopCommand}" />
+            <Button Classes="big" Content="Undo" Command="{Binding UndoCommand}"
+                    IsEnabled="{Binding CanUndo}" />
+            <Button Classes="big" Content="Redo" Command="{Binding RedoCommand}"
+                    IsEnabled="{Binding CanRedo}" />
+            <Button Classes="big" Content="Reset View" Command="{Binding ResetViewCommand}" />
+        </WrapPanel>
+
+        <!-- Palettes, wheel speed, status. -->
+        <DockPanel Grid.Row="6" Margin="6,2,6,6" LastChildFill="False">
+            <ItemsControl DockPanel.Dock="Left" ItemsSource="{Binding PaletteList}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Orientation="Horizontal" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:PaletteItem">
+                        <Button Command="{Binding SelectCommand}" Margin="3" Padding="6,3">
+                            <StackPanel>
+                                <Rectangle Fill="{Binding Swatch}" Width="52" Height="18" />
+                                <TextBlock Text="{Binding Name}" FontSize="12"
+                                           HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal"
+                        VerticalAlignment="Center" Margin="18,0,0,0">
+                <TextBlock Text="Wheel Speed" FontSize="14" VerticalAlignment="Center" />
+                <TextBlock Text="Slow" FontSize="12" VerticalAlignment="Center" Margin="8,0,4,0" />
+                <Slider Minimum="0" Maximum="100" Value="{Binding WheelSpeedPercent}"
+                        Width="170" VerticalAlignment="Center" />
+                <TextBlock Text="Fast" FontSize="12" VerticalAlignment="Center" Margin="4,0,0,0" />
+            </StackPanel>
+
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
+                        VerticalAlignment="Center" Spacing="14">
+                <TextBlock Text="{Binding ZoomText}" FontSize="14" />
+                <TextBlock Text="{Binding SpanText}" FontSize="14" />
+                <TextBlock Text="{Binding StatusText}" FontSize="14" />
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</UserControl>
