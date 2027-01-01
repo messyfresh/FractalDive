@@ -25,10 +25,15 @@ Running log of the build, round by round. Each entry records what was done, the 
 - Solution skeleton scaffolded: `FractalDive.sln` with `src/FractalDive.App` (Avalonia desktop), `src/FractalDive.Core` (class library), `tests/FractalDive.Tests` (xUnit). Target framework: net10.0.
 
 ### Evidence
-- (filled in at gate: build output, commit hashes, push status)
+- `dotnet build FractalDive.sln` on SCOTT-DESKTOP (.NET SDK 10.0.405): **Build succeeded, 0 Warning(s), 0 Error(s)**. All three projects produced output (App, Core, Tests).
+- `dotnet test`: **Passed — 1/1** (template test).
+- Commits: `39aaccf` "Add MIT license, README, gitignore, and build log" (4 files); `eb1a5fb` "Scaffold solution: Avalonia app, core library, test project" (16 files). On top of initial commit `c4d0804`.
+- Push: **succeeded** — `c4d0804..eb1a5fb main -> main` on origin. Note: the first push attempt over HTTPS failed (no non-interactive credential: "could not read Username for 'https://github.com'"), so the remote was switched to SSH (`git@github.com:messyfresh/FractalDive.git`), which authenticated as messyfresh and pushed cleanly.
 
 ### Gaps
-- (filled in at gate)
+- The Avalonia MVVM template defaulted to net11.0 / Avalonia 12.2.2, which SDK 10 cannot build. The App project was recreated with `-f net10.0` (Avalonia 11.x line). Worth remembering for future template use on this machine.
+- The app has not been launched interactively yet (skeleton only; GUI launch verification belongs to Round 3).
+- HTTPS git credentials on this desktop remain unconfigured; SSH remote is the working path.
 
 ## Round 1 — FractalShark 0.546 benchmark (Phase 0a)
 
