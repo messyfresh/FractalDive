@@ -48,3 +48,17 @@ Running log of the build, round by round. Each entry records what was done, the 
   - Encode: `h264_nvenc` (p5, cq 18), **150 frames in 1.69 s**; ffprobe validates the MP4 completely: h264, 1920×1080, yuv420p, 30/1 fps, 150 frames, 5.000 s, 13,600,514 bytes. First/middle/last frames are all distinct, and the deepest movie frame is byte-identical to an independently rendered GPU still of the same view.
   - One deviation from Astra's script: his `%020d.png` image2 pattern fails on this FFmpeg build ("no file … in the range 0-4"); a generated ffconcat list + `-fps_mode passthrough` was used instead, changing only the input method. Details and failed intermediate attempts are in the benchmark doc.
 - Gaps: the off-center batch-of-stills camera-path probe was not run this round (carries to Round 2 gate work); the MP4 has not been eyeballed or KineMaster-tested yet (needs Cameron's editing device); nothing here measures Cameron's PC or deep (10¹⁰⁰-class) performance.
+
+## Round 2 â€” Phase 0b spikes and the engine gate
+
+**Date:** Jan 1, 2027 (overnight session)
+**Machine:** SCOTT-DESKTOP (build/test bench)
+
+### Task A â€” FractalShark off-center camera-path probe (carried over from Round 1)
+
+- Full write-up: `docs/benchmarks/fractalshark-camerapath.md`.
+- 7 stills along an off-center path from (âˆ’0.9, 0.28) @ zoom 20 to the Seahorse Valley point (âˆ’0.743643887037151, 0.131825904205330) @ zoom 20000 (center-the-click interpolation), 1920Ã—1080, iter 768, Gpu1x32.
+- Batch mode: **1.362 s wall for all 7** (per-image internal render 14â€“194 ms); disk 8,740,181 bytes. Same stills as individual processes: 6.973 s total (~0.9 s/process startup) with byte-size-identical outputs â€” **the batch win is startup amortization (~5.1Ã—), not reference reuse.**
+- Reference reuse: `ref_orbit_ms = 0` for every image in both the Gpu1x32 batch and a Gpu1x32PerturbedLAv2 batch (zooms 1e5â€“1e6). No cross-image reference reuse was observable in batch mode at these settings; server-mode reuse at â‰¥1e12 remains unmeasured.
+- Cancellation: no in-band cancel in batch mode. A mid-flight force-kill (~3 s into an 8K render) left **no partial/corrupt PNG**; previously completed outputs were intact. Output is written only on completion.
+- Cameron-Smoke.mp4 numeric frame check (frames 0/74/149): SSIM 0.550 / 0.474 / 0.459 and mean abs. luma differences 4.83 / 17.21 / 16.77 â€” frames distinct and changing throughout; numeric check only, not a human eyeball, 3 of 150 frames sampled.
