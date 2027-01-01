@@ -10,7 +10,9 @@ using Avalonia.Platform;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using FractalDive.App.Updates;
 using FractalDive.Core;
+using Velopack;
 
 namespace FractalDive.App.ViewModels;
 
@@ -91,6 +93,14 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private bool _initializing = true;
     private SavedSpot? _pendingDeleteSpot;
 
+    private readonly UpdateService _updateService = new();
+    private UpdateInfo? _pendingUpdate;
+    public string VersionText => $"Version {AppVersion.Current}";
+    [ObservableProperty] private string _updateStatusText = "";
+    [ObservableProperty] private bool _isUpdateAvailable;
+    [ObservableProperty] private string _updateFoundText = "";
+    [ObservableProperty] private bool _isCheckingForUpdates;
+
     /// <summary>Raised when a new frame's pixels are in CurrentBitmap (same instance): the view should invalidate the image.</summary>
     public event Action? FrameUpdated;
     /// <summary>Raised with the matrix that maps the displayed frame onto the current camera.</summary>
@@ -141,6 +151,9 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     public MainViewModel()
     {
         _designMode = Design.IsDesignMode;
+        UpdateStatusText = _updateService.IsInstalled
+            ? "Updates: not checked yet."
+            : "Updates: install FractalDive to get updates.";
         foreach (var def in Palettes.All)
             PaletteList.Add(new PaletteItem(def, SelectPalette));
         foreach (var def in Fractals.All)
@@ -868,6 +881,69 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     public void LabRedo()
     {
         if (IsLabOpen) Lab?.RedoCommand.Execute(null);
+    }
+
+    // ---------------- updates ----------------
+
+    [RelayCommand]
+    private async Task CheckForUpdatesAsync()
+    {
+        if (IsCheckingForUpdates) return;
+        IsCheckingForUpdates = true;
+        IsUpdateAvailable = false;
+        try
+        {
+            if (!_updateService.IsInstalled)
+            {
+                UpdateStatusText = "Updates work in the installed app.";
+                return;
+            }
+            UpdateStatusText = "Checking for updates...";
+            var info = await _updateService.CheckAsync();
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (info == null)
+                {
+                    UpdateStatusText = "You're up to date!";
+                }
+                else
+                {
+                    _pendingUpdate = info;
+                    UpdateFoundText = $"Update found: v{info.TargetFullRelease.Version}";
+                    UpdateStatusText = "A new version is ready to download.";
+                    IsUpdateAvailable = true;
+                }
+            });
+        }
+        catch (Exception)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+                UpdateStatusText = "Couldn't check for updates. Is the internet on?");
+        }
+        finally
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => IsCheckingForUpdates = false);
+        }
+    }
+
+    [RelayCommand]
+    private async Task UpdateNowAsync()
+    {
+        if (_pendingUpdate == null) return;
+        try
+        {
+            UpdateStatusText = "Downloading update... 0%";
+            await _updateService.DownloadAsync(_pendingUpdate, p =>
+                Dispatcher.UIThread.Post(() => UpdateStatusText = $"Downloading update... {p}%"));
+            await Dispatcher.UIThread.InvokeAsync(() =>
+                UpdateStatusText = "Installing update - FractalDive will restart...");
+            _updateService.ApplyAndRestart(_pendingUpdate);
+        }
+        catch (Exception)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+                UpdateStatusText = "The update didn't work. The old version is still here.");
+        }
     }
 
     // ---------------- movie ----------------

@@ -1,6 +1,8 @@
 using System.Globalization;
 using Avalonia;
+using FractalDive.App.Updates;
 using FractalDive.Core;
+using Velopack;
 
 namespace FractalDive.App;
 
@@ -14,7 +16,10 @@ sealed class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
         StartupArgs = args;
+
+        if (args.Length >= 2 && args[0] == "--version") { File.WriteAllText(args[1], AppVersion.Current); return 0; }
 
         // Headless state hooks (used by build verification / the kill test —
         // they drive the real product store, never a test double):

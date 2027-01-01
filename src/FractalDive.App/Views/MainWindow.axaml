@@ -40,6 +40,7 @@
             <Button Classes="big" Content="My Spots" Command="{Binding ToggleSpotsCommand}" />
             <Button Classes="big" Content="Make Movie" Command="{Binding MakeMovieCommand}" />
             <Button Classes="big" Content="Equation Lab" Command="{Binding EnterLabCommand}" />
+            <Button Classes="big" Content="Check for updates" Command="{Binding CheckForUpdatesCommand}" IsEnabled="{Binding !IsCheckingForUpdates}" />
         </WrapPanel>
 
         <!-- Fractal families: one big labeled button each. -->
@@ -99,6 +100,10 @@
                 <TextBlock Text="{Binding SpanText}" FontSize="14" />
                 <TextBlock Text="{Binding IterationsText}" FontSize="14" />
                 <TextBlock Text="{Binding StatusText}" FontSize="14" />
+                <TextBlock Text="{Binding VersionText}" FontSize="14" />
+                <TextBlock Text="{Binding UpdateStatusText}" FontSize="14" />
+                <TextBlock Text="{Binding UpdateFoundText}" FontSize="14" IsVisible="{Binding IsUpdateAvailable}" />
+                <Button Classes="big" Content="Update Now" Command="{Binding UpdateNowCommand}" IsVisible="{Binding IsUpdateAvailable}" />
             </StackPanel>
         </DockPanel>
 
