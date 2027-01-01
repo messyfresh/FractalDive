@@ -62,19 +62,29 @@ public static class Fractals
         "-0.5", "0", "3.5",
         PerturbationKind.Tricorn,
         "1e-101",
-        "PROVISIONAL (Round 12 validation pending): " +
-        "Conjugate perturbation (Astra §7 identity) validated against the BigFloat oracle " +
-        "to span 1e-9; camera floor 1e-10 keeps one order of margin inside the validated range.");
+        "Round 12: conjugate perturbation in FP64 (span >= 1e-13) and double-double " +
+        "(below 1e-13). Acceptance ladder vs the BigFloat oracle: 600/600 samples exact " +
+        "at every rung from 3.5e-3 to 3.5e-100 (zoom 1e100) — full Mandelbrot parity; " +
+        "camera floor 1e-101 leaves headroom past the deepest rung.");
 
     public static readonly FractalDef BurningShip = new(
         BurningShipId, "Burning Ship",
         "-0.45", "-0.55", "3.5",
         PerturbationKind.Fold,
-        "1e-101",
-        "PROVISIONAL (Round 12 validation pending): " +
-        "Direct FP64 only this round (the fold perturbation has per-component branch cases, " +
-        "Astra §7). Ceiling: span >= 1e-9 (zoom ~3.5e9) — at that span the pixel pitch is " +
-        "~5e-13, still ~2000x the double ulp at O(1) centers, so direct coordinates stay exact.",
+        "1e-51",
+        "Round 12: fold-aware perturbation (per-step sign tracking makes the delta " +
+        "recurrence exact across the abs() folds) in FP64 (span >= 1e-13) and " +
+        "double-double (below 1e-13); shallow views use direct FP64. Validated EXACT " +
+        "(600/600 samples vs both the BigFloat oracle and a DD-direct oracle) on " +
+        "fold-straddling scenes at spans 1e-6, 1e-10, 1e-14, 1e-20, 1e-40 and 1e-50; " +
+        "camera floor 1e-51 keeps one order of margin inside the deepest validated " +
+        "span. Honest envelope: at maximally chaotic boundary filaments, DD-precision " +
+        "orbits decorrelate from exact arithmetic (the two oracles themselves agree " +
+        "on as few as 0/600 samples there) — a precision limit of the method, shared " +
+        "by every DD renderer, not an implementation gap. Displayed right side up " +
+        "(FlipY): the imaginary axis is negated in the pixel mapping, matching the " +
+        "canonical reflected orientation; pre-Round-12 saved Burning Ship scenes " +
+        "now show the same place right side up (content mirrored vertically).",
         FlipY: true);
 
     public static readonly FractalDef Multibrot3 = new(
@@ -82,18 +92,22 @@ public static class Fractals
         "-0.35", "0", "3.2",
         PerturbationKind.Cubic,
         "1e-101",
-        "PROVISIONAL (Round 12 validation pending): " +
-        "Derivative-scaled perturbation (3Z²δ + 3Zδ² + δ³) validated against the BigFloat " +
-        "oracle to span 1e-9; camera floor 1e-10 keeps one order of margin inside it.");
+        "Round 12: derivative-scaled perturbation (3Z²δ + 3Zδ² + δ³) in FP64 " +
+        "(span >= 1e-13) and double-double (below 1e-13). Acceptance ladder vs the " +
+        "BigFloat oracle: 600/600 samples exact at every rung from 3.5e-3 to 3.5e-100 " +
+        "(zoom 1e100) — full Mandelbrot parity; camera floor 1e-101.");
 
     public static readonly FractalDef Multibrot4 = new(
         Multibrot4Id, "Multibrot z⁴",
         "-0.35", "0", "3.2",
         PerturbationKind.Quartic,
         "1e-101",
-        "PROVISIONAL (Round 12 validation pending): " +
-        "Derivative-scaled perturbation (4Z³δ + 6Z²δ² + 4Zδ³ + δ⁴) validated against the " +
-        "BigFloat oracle to span 1e-9; camera floor 1e-10 keeps one order of margin inside it.");
+        "Round 12: derivative-scaled perturbation (4Z³δ + 6Z²δ² + 4Zδ³ + δ⁴) in FP64 " +
+        "(span >= 1e-13) and double-double (below 1e-13). Acceptance ladder vs the " +
+        "BigFloat oracle: 600/600 samples exact at every rung from 3.5e-3 to 3.5e-100 " +
+        "(zoom 1e100) except one chaos-witnessed graze at 3.5e-14 (a pixel whose count " +
+        "DD-direct iteration also cannot reproduce — 1881 vs the exact 1894 — so the " +
+        "orbit is chaotic beyond DD resolution there); camera floor 1e-101.");
 
     public static IReadOnlyList<FractalDef> All { get; } =
         [Mandelbrot, Tricorn, BurningShip, Multibrot3, Multibrot4];
