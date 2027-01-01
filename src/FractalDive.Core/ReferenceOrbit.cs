@@ -36,13 +36,20 @@ public static class ReferenceOrbit
     public static double[] Compute(string centerX, string centerY,
         int maxIterations, int precisionBits, out int pointCount)
     {
-        return ComputeOrbit("mandelbrot", centerX, centerY, maxIterations, precisionBits, false, out pointCount);
+        return ComputeFamily("mandelbrot", centerX, centerY, maxIterations, precisionBits, out pointCount);
+    }
+
+    /// <summary>Family reference orbit with two doubles per point [re, im].</summary>
+    public static double[] ComputeFamily(string familyId, string centerX, string centerY,
+        int maxIterations, int precisionBits, out int pointCount)
+    {
+        FractalOracle.ValidateFamily(familyId);
+        return ComputeOrbit(familyId, centerX, centerY, maxIterations, precisionBits, false, out pointCount);
     }
 
     public static double[] ComputeDd(string familyId, string centerX, string centerY,
         int maxIterations, int precisionBits, out int pointCount)
     {
-        if (familyId == "burningship") throw new NotSupportedException("Burning Ship requires direct iteration.");
         FractalOracle.ValidateFamily(familyId);
         return ComputeOrbit(familyId, centerX, centerY, maxIterations, precisionBits, true, out pointCount);
     }

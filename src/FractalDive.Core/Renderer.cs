@@ -179,7 +179,7 @@ public sealed class ComputeSharpRenderer : IFractalRenderer
                         mx = (float)Math.ScaleB(mx, ex - exp);
                         my = (float)Math.ScaleB(my, ey - exp);
                         Bands((y, rows) => _device.For(w, rows, new PerturbationRescaledFp32Kernel(
-                            reference, buffer, w, h, y, mx, my, exp, cap, last)));
+                            reference, buffer, w, h, y, mx, my, exp, cap, last, 0)));
                     }
                     else if (dd)
                     {
@@ -802,13 +802,341 @@ internal readonly partial struct PerturbationDdKernel(
 }
 
 [ThreadGroupSize(16, 8, 1)]
+[RequiresDoublePrecisionSupport]
+[CompileOptions(CompileOptions.Default | CompileOptions.IeeeStrictness)]
+[GeneratedComputeShaderDescriptor]
+internal readonly partial struct PerturbationFamilyDdKernel(
+    ReadOnlyBuffer<double> orbit,
+    ReadWriteBuffer<PixelData> pixels,
+    int width, int height, int yOffset,
+    double spanXHi, double spanXLo, double spanYHi, double spanYLo,
+    int limit, int last, int kind) : IComputeShader
+{
+    // IEEE strictness keeps reassociation from erasing the rounding errors.
+    private static Double2 TwoSum(double a, double b)
+    {
+        double s = a + b;
+        double v = s - a;
+        return new Double2(s, (a - (s - v)) + (b - v));
+    }
+
+    private static Double2 QuickTwoSum(double a, double b)
+    {
+        double s = a + b;
+        return new Double2(s, b - (s - a));
+    }
+
+    private static Double2 TwoProd(double a, double b)
+    {
+        double p = a * b;
+        double sa = 134217729.0 * a;
+        double sb = 134217729.0 * b;
+        double ah = sa - (sa - a), al = a - ah;
+        double bh = sb - (sb - b), bl = b - bh;
+        return new Double2(p, (((ah * bh - p) + ah * bl) + al * bh) + al * bl);
+    }
+
+    private static Double2 DdAdd(Double2 a, Double2 b)
+    {
+        Double2 s = TwoSum(a.X, b.X);
+        Double2 t = TwoSum(a.Y, b.Y);
+        Double2 u = QuickTwoSum(s.X, s.Y + t.X);
+        return QuickTwoSum(u.X, u.Y + t.Y);
+    }
+
+    private static Double2 DdNeg(Double2 a) => new Double2(-a.X, -a.Y);
+    private static Double2 DdSub(Double2 a, Double2 b) => DdAdd(a, DdNeg(b));
+
+    private static Double2 DdMul(Double2 a, Double2 b)
+    {
+        Double2 p = TwoProd(a.X, b.X);
+        return QuickTwoSum(p.X, p.Y + (a.X * b.Y + a.Y * b.X));
+    }
+
+    private static Double2 DdMulDouble(Double2 a, double b)
+    {
+        Double2 p = TwoProd(a.X, b);
+        return QuickTwoSum(p.X, p.Y + a.Y * b);
+    }
+
+    private static int DdCompare(Double2 a, Double2 b)
+    {
+        if (a.X < b.X) return -1;
+        if (a.X > b.X) return 1;
+        if (a.Y < b.Y) return -1;
+        if (a.Y > b.Y) return 1;
+        return 0;
+    }
+
+    private static Double2 Norm(Double2 r, Double2 i) => DdAdd(DdMul(r, r), DdMul(i, i));
+
+    // Double4 packs the real DD pair in XY and the imaginary pair in ZW.
+    private static Double4 DdCAdd(Double4 a, Double4 b) =>
+        new Double4(DdAdd(a.XY, b.XY), DdAdd(a.ZW, b.ZW));
+
+    private static Double4 DdCSub(Double4 a, Double4 b) =>
+        new Double4(DdSub(a.XY, b.XY), DdSub(a.ZW, b.ZW));
+
+    private static Double4 DdCMul(Double4 a, Double4 b) =>
+        new Double4(DdSub(DdMul(a.XY, b.XY), DdMul(a.ZW, b.ZW)),
+                    DdAdd(DdMul(a.XY, b.ZW), DdMul(a.ZW, b.XY)));
+
+    private static Double4 DdCScale(Double4 a, double factor) =>
+        new Double4(DdMulDouble(a.XY, factor), DdMulDouble(a.ZW, factor));
+
+    public void Execute()
+    {
+        int x = ThreadIds.X, y = ThreadIds.Y + yOffset;
+        Double2 cx = DdMulDouble(new Double2(spanXHi, spanXLo), ((double)x + 0.5) / width - 0.5);
+        Double2 cy = DdMulDouble(new Double2(spanYHi, spanYLo), 0.5 - ((double)y + 0.5) / height);
+        Double4 dc = new Double4(cx, cy);
+        Double2 dr = new Double2(0, 0), di = new Double2(0, 0);
+        int m = 0;
+        PixelData pixel;
+        pixel.Count = limit;
+        pixel.Smooth = -1;
+        for (int n = 1; n <= limit; n++)
+        {
+            Double2 r = new Double2(orbit[4 * m], orbit[4 * m + 1]);
+            Double2 i = new Double2(orbit[4 * m + 2], orbit[4 * m + 3]);
+            Double4 z = new Double4(r, i);
+            Double4 d = new Double4(dr, di);
+            Double4 d2 = DdCMul(d, d);
+            Double4 next;
+            if (kind == 1)
+            {
+                Double4 t = DdCAdd(DdCScale(DdCMul(z, d), 2.0), d2);
+                next = DdCAdd(new Double4(t.XY, DdNeg(t.ZW)), dc);
+            }
+            else
+            {
+                Double4 z2 = DdCMul(z, z);
+                Double4 d3 = DdCMul(d2, d);
+                if (kind == 3)
+                {
+                    Double4 t1 = DdCScale(DdCMul(z2, d), 3.0);
+                    Double4 t2 = DdCScale(DdCMul(z, d2), 3.0);
+                    next = DdCAdd(DdCAdd(DdCAdd(t1, t2), d3), dc);
+                }
+                else
+                {
+                    Double4 t1 = DdCScale(DdCMul(DdCMul(z2, z), d), 4.0);
+                    Double4 t2 = DdCScale(DdCMul(z2, d2), 6.0);
+                    Double4 t3 = DdCScale(DdCMul(z, d3), 4.0);
+                    Double4 t4 = DdCMul(d2, d2);
+                    next = DdCAdd(DdCAdd(DdCAdd(DdCAdd(t1, t2), t3), t4), dc);
+                }
+            }
+            dr = next.XY;
+            di = next.ZW;
+            m++;
+            Double2 wr = DdAdd(new Double2(orbit[4 * m], orbit[4 * m + 1]), dr);
+            Double2 wi = DdAdd(new Double2(orbit[4 * m + 2], orbit[4 * m + 3]), di);
+            Double2 norm = Norm(wr, wi);
+            if (DdCompare(norm, new Double2(4, 0)) > 0)
+            {
+                pixel.Count = n;
+                pixel.Smooth = n + 1 - Hlsl.Log2(0.5f * Hlsl.Log2((float)norm.X));
+                break;
+            }
+            if (DdCompare(norm, Norm(dr, di)) < 0)
+            {
+                dr = wr;
+                di = wi;
+                m = 0;
+            }
+            if (m == last) break;
+        }
+        pixels[y * width + x] = pixel;
+    }
+}
+
+[ThreadGroupSize(16, 8, 1)]
+[RequiresDoublePrecisionSupport]
+[GeneratedComputeShaderDescriptor]
+internal readonly partial struct PerturbationBurningShipFp64Kernel(
+    ReadOnlyBuffer<double> orbit,
+    ReadWriteBuffer<PixelData> pixels,
+    int width,
+    int height,
+    int yOffset,
+    double spanX,
+    double spanY,
+    int limit,
+    int last) : IComputeShader
+{
+    private static double SignOf(double a) => a < 0 ? -1.0 : 1.0;
+
+    public void Execute()
+    {
+        int x = ThreadIds.X;
+        int y = ThreadIds.Y + yOffset;
+        double cx = (((double)x + 0.5) / width - 0.5) * spanX;
+        double cy = (0.5 - ((double)y + 0.5) / height) * spanY;
+        double dr = 0, di = 0;
+        int m = 0;
+        PixelData pixel;
+        pixel.Count = limit;
+        pixel.Smooth = -1;
+        for (int n = 1; n <= limit; n++)
+        {
+            double r = orbit[2 * m], i = orbit[2 * m + 1];
+            double p = SignOf(r + dr) * SignOf(i + di);
+            double q = SignOf(r) * SignOf(i);
+            double nextR = 2 * (r * dr - i * di) + (dr * dr - di * di) + cx;
+            // Cancel the common reference product analytically to retain tiny deltas.
+            double crossDelta = r * di + i * dr + dr * di;
+            if (p != q) crossDelta += 2 * r * i;
+            di = 2 * p * crossDelta + cy;
+            dr = nextR;
+            m++;
+            double zr = orbit[2 * m] + dr, zi = orbit[2 * m + 1] + di;
+            double norm = zr * zr + zi * zi;
+            if (norm < dr * dr + di * di)
+            {
+                // Rebase (Heiland-Allen): pixel orbit becomes the reference.
+                dr = zr;
+                di = zi;
+                m = 0;
+            }
+            if (norm > 4)
+            {
+                pixel.Count = n;
+                pixel.Smooth = n + 1 - Hlsl.Log2(0.5f * Hlsl.Log2((float)norm));
+                break;
+            }
+            if (m == last) break; // reference exhausted: treat as interior
+        }
+        pixels[y * width + x] = pixel;
+    }
+}
+
+[ThreadGroupSize(16, 8, 1)]
+[RequiresDoublePrecisionSupport]
+[CompileOptions(CompileOptions.Default | CompileOptions.IeeeStrictness)]
+[GeneratedComputeShaderDescriptor]
+internal readonly partial struct PerturbationBurningShipDdKernel(
+    ReadOnlyBuffer<double> orbit,
+    ReadWriteBuffer<PixelData> pixels,
+    int width, int height, int yOffset,
+    double spanXHi, double spanXLo, double spanYHi, double spanYLo,
+    int limit, int last) : IComputeShader
+{
+    // IEEE strictness keeps reassociation from erasing the rounding errors.
+    private static Double2 TwoSum(double a, double b)
+    {
+        double s = a + b;
+        double v = s - a;
+        return new Double2(s, (a - (s - v)) + (b - v));
+    }
+
+    private static Double2 QuickTwoSum(double a, double b)
+    {
+        double s = a + b;
+        return new Double2(s, b - (s - a));
+    }
+
+    private static Double2 TwoProd(double a, double b)
+    {
+        double p = a * b;
+        double sa = 134217729.0 * a;
+        double sb = 134217729.0 * b;
+        double ah = sa - (sa - a), al = a - ah;
+        double bh = sb - (sb - b), bl = b - bh;
+        return new Double2(p, (((ah * bh - p) + ah * bl) + al * bh) + al * bl);
+    }
+
+    private static Double2 DdAdd(Double2 a, Double2 b)
+    {
+        Double2 s = TwoSum(a.X, b.X);
+        Double2 t = TwoSum(a.Y, b.Y);
+        Double2 u = QuickTwoSum(s.X, s.Y + t.X);
+        return QuickTwoSum(u.X, u.Y + t.Y);
+    }
+
+    private static Double2 DdNeg(Double2 a) => new Double2(-a.X, -a.Y);
+    private static Double2 DdSub(Double2 a, Double2 b) => DdAdd(a, DdNeg(b));
+
+    private static Double2 DdMul(Double2 a, Double2 b)
+    {
+        Double2 p = TwoProd(a.X, b.X);
+        return QuickTwoSum(p.X, p.Y + (a.X * b.Y + a.Y * b.X));
+    }
+
+    private static Double2 DdMulDouble(Double2 a, double b)
+    {
+        Double2 p = TwoProd(a.X, b);
+        return QuickTwoSum(p.X, p.Y + a.Y * b);
+    }
+
+    private static int DdCompare(Double2 a, Double2 b)
+    {
+        if (a.X < b.X) return -1;
+        if (a.X > b.X) return 1;
+        if (a.Y < b.Y) return -1;
+        if (a.Y > b.Y) return 1;
+        return 0;
+    }
+
+    private static Double2 Norm(Double2 r, Double2 i) => DdAdd(DdMul(r, r), DdMul(i, i));
+
+    private static double DdSign(Double2 a) => DdCompare(a, new Double2(0, 0)) < 0 ? -1.0 : 1.0;
+
+    public void Execute()
+    {
+        int x = ThreadIds.X, y = ThreadIds.Y + yOffset;
+        Double2 cx = DdMulDouble(new Double2(spanXHi, spanXLo), ((double)x + 0.5) / width - 0.5);
+        Double2 cy = DdMulDouble(new Double2(spanYHi, spanYLo), 0.5 - ((double)y + 0.5) / height);
+        Double2 dr = new Double2(0, 0), di = new Double2(0, 0);
+        int m = 0;
+        PixelData pixel;
+        pixel.Count = limit;
+        pixel.Smooth = -1;
+        for (int n = 1; n <= limit; n++)
+        {
+            Double2 r = new Double2(orbit[4 * m], orbit[4 * m + 1]);
+            Double2 i = new Double2(orbit[4 * m + 2], orbit[4 * m + 3]);
+            double p = DdSign(DdAdd(r, dr)) * DdSign(DdAdd(i, di));
+            double q = DdSign(r) * DdSign(i);
+            Double2 lr = DdSub(DdMul(r, dr), DdMul(i, di));
+            Double2 li = DdAdd(DdMul(r, di), DdMul(i, dr));
+            Double2 qr = DdSub(DdMul(dr, dr), DdMul(di, di));
+            Double2 qi = DdMul(dr, di);
+            dr = DdAdd(DdAdd(lr * 2.0, qr), cx);
+            // 2*(p-q)*r*i is zero on the same fold and 4*p*r*i otherwise.
+            Double2 crossDelta = DdAdd(li, qi);
+            if (p != q) crossDelta = DdAdd(crossDelta, DdMul(r, i) * 2.0);
+            di = DdAdd(crossDelta * (2.0 * p), cy);
+            m++;
+            Double2 wr = DdAdd(new Double2(orbit[4 * m], orbit[4 * m + 1]), dr);
+            Double2 wi = DdAdd(new Double2(orbit[4 * m + 2], orbit[4 * m + 3]), di);
+            Double2 norm = Norm(wr, wi);
+            if (DdCompare(norm, new Double2(4, 0)) > 0)
+            {
+                pixel.Count = n;
+                pixel.Smooth = n + 1 - Hlsl.Log2(0.5f * Hlsl.Log2((float)norm.X));
+                break;
+            }
+            if (DdCompare(norm, Norm(dr, di)) < 0)
+            {
+                dr = wr;
+                di = wi;
+                m = 0;
+            }
+            if (m == last) break;
+        }
+        pixels[y * width + x] = pixel;
+    }
+}
+
+[ThreadGroupSize(16, 8, 1)]
 [GeneratedComputeShaderDescriptor]
 internal readonly partial struct PerturbationRescaledFp32Kernel(
     ReadOnlyBuffer<OrbitPointF> orbit,
     ReadWriteBuffer<PixelData> pixels,
     int width, int height, int yOffset,
     float spanManX, float spanManY, int spanExp,
-    int limit, int last) : IComputeShader
+    int limit, int last, int kind) : IComputeShader
 {
     private static Float2 Cmul(Float2 a, Float2 b) =>
         new Float2(a.X * b.X - a.Y * b.Y, a.X * b.Y + a.Y * b.X);
@@ -816,6 +1144,12 @@ internal readonly partial struct PerturbationRescaledFp32Kernel(
     private static bool IsZero(Float2 v) => v.X == 0 && v.Y == 0;
 
     private static int FloorLog2(Float2 v) => (int)Hlsl.Floor(Hlsl.Log2(Hlsl.Length(v)));
+
+    private static int Effective(Float2 v, int exponent) =>
+        IsZero(v) ? -1000000000 : exponent + FloorLog2(v);
+
+    private static int SignProduct(Float2 v) =>
+        (v.X < 0 ? -1 : 1) * (v.Y < 0 ? -1 : 1);
 
     // ComputeSharp 3.2 exposes vector ldexp directly.
     private static Float2 ScalePow2(Float2 v, int k) => Hlsl.Ldexp(v, k);
@@ -834,6 +1168,7 @@ internal readonly partial struct PerturbationRescaledFp32Kernel(
         Float2 dc = u * new Float2(spanManX, spanManY);
         int dcEffective = IsZero(dc) ? -1000000000 : spanExp + FloorLog2(dc);
         Float2 m = new Float2(0, 0);
+        Float2 prevW = new Float2(0, 0);
         int e = 0, index = 0;
         PixelData pixel;
         pixel.Count = limit;
@@ -845,13 +1180,73 @@ internal readonly partial struct PerturbationRescaledFp32Kernel(
             if (!IsZero(m))
             {
                 Float2 z = new Float2(orbit[index].Re, orbit[index].Im);
-                Float2 linear = 2.0f * Cmul(z, m);
-                Float2 square = Cmul(m, m);
-                int le = IsZero(linear) ? -1000000000 : e + FloorLog2(linear);
-                int qe = 2 * e + FloorLog2(square);
-                largest = Hlsl.Max(le, Hlsl.Max(qe, dcEffective));
-                sum = Align(linear, e, le, largest) + Align(square, 2 * e, qe, largest)
-                    + Align(dc, spanExp, dcEffective, largest);
+                if (kind == 0)
+                {
+                    Float2 linear = 2.0f * Cmul(z, m);
+                    Float2 square = Cmul(m, m);
+                    int le = IsZero(linear) ? -1000000000 : e + FloorLog2(linear);
+                    int qe = 2 * e + FloorLog2(square);
+                    largest = Hlsl.Max(le, Hlsl.Max(qe, dcEffective));
+                    sum = Align(linear, e, le, largest) + Align(square, 2 * e, qe, largest)
+                        + Align(dc, spanExp, dcEffective, largest);
+                }
+                else if (kind == 1 || kind == 2)
+                {
+                    Float2 linear = 2.0f * Cmul(z, m);
+                    Float2 square = Cmul(m, m);
+                    int le = Effective(linear, e);
+                    int qe = Effective(square, 2 * e);
+                    largest = Hlsl.Max(le, Hlsl.Max(qe, dcEffective));
+                    int p = -1; // Tricorn conjugates only the quadratic terms.
+                    Float2 jump = new Float2(0, 0);
+                    int je = -1000000000;
+                    if (kind == 2)
+                    {
+                        int q = SignProduct(z);
+                        p = e < -50 ? q : SignProduct(prevW);
+                        if (p != q)
+                        {
+                            // The fold jump is already in absolute units.
+                            jump = new Float2(0, 4 * p * z.X * z.Y);
+                            je = Effective(jump, 0);
+                            largest = Hlsl.Max(largest, je);
+                        }
+                    }
+                    sum = Align(linear, e, le, largest) + Align(square, 2 * e, qe, largest);
+                    sum = new Float2(sum.X, p * sum.Y);
+                    if (!IsZero(jump)) sum += Align(jump, 0, je, largest);
+                    sum += Align(dc, spanExp, dcEffective, largest);
+                }
+                else
+                {
+                    Float2 z2 = Cmul(z, z);
+                    Float2 m2 = Cmul(m, m);
+                    Float2 m3 = Cmul(m2, m);
+                    Float2 t1, t2, t3;
+                    Float2 t4 = new Float2(0, 0);
+                    if (kind == 3)
+                    {
+                        t1 = 3.0f * Cmul(z2, m);
+                        t2 = 3.0f * Cmul(z, m2);
+                        t3 = m3;
+                    }
+                    else
+                    {
+                        t1 = 4.0f * Cmul(Cmul(z2, z), m);
+                        t2 = 6.0f * Cmul(z2, m2);
+                        t3 = 4.0f * Cmul(z, m3);
+                        t4 = Cmul(m2, m2);
+                    }
+                    int e1 = Effective(t1, e);
+                    int e2 = Effective(t2, 2 * e);
+                    int e3 = Effective(t3, 3 * e);
+                    int e4 = Effective(t4, 4 * e);
+                    largest = Hlsl.Max(dcEffective, Hlsl.Max(Hlsl.Max(e1, e2), Hlsl.Max(e3, e4)));
+                    sum = Align(t1, e, e1, largest) + Align(t2, 2 * e, e2, largest)
+                        + Align(t3, 3 * e, e3, largest);
+                    if (kind == 4) sum += Align(t4, 4 * e, e4, largest);
+                    sum += Align(dc, spanExp, dcEffective, largest);
+                }
             }
 
             m = sum;
@@ -865,6 +1260,7 @@ internal readonly partial struct PerturbationRescaledFp32Kernel(
             index++;
             Float2 w = new Float2(orbit[index].Re, orbit[index].Im);
             if (e >= -50) w += ScalePow2(m, e);
+            prevW = w;
             float norm = Hlsl.Dot(w, w);
             if (norm > 4)
             {
