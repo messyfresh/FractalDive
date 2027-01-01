@@ -3,11 +3,7 @@ using System.Globalization;
 namespace FractalDive.Core;
 
 /// <summary>
-/// High-precision Mandelbrot reference orbits for perturbation rendering
-/// (Astra review §4). The orbit is iterated in <see cref="BigFloat"/> at a
-/// precision derived from the view's pixel pitch, then narrowed to double
-/// "hi" parts for the GPU kernel — the same contract the Round 2 spikes
-/// validated against the decimal oracle.
+/// High-precision family orbits for perturbation rendering.
 /// </summary>
 public static class ReferenceOrbit
 {
@@ -40,29 +36,46 @@ public static class ReferenceOrbit
     public static double[] Compute(string centerX, string centerY,
         int maxIterations, int precisionBits, out int pointCount)
     {
+        return ComputeOrbit("mandelbrot", centerX, centerY, maxIterations, precisionBits, false, out pointCount);
+    }
+
+    public static double[] ComputeDd(string familyId, string centerX, string centerY,
+        int maxIterations, int precisionBits, out int pointCount)
+    {
+        if (familyId == "burningship") throw new NotSupportedException("Burning Ship requires direct iteration.");
+        FractalOracle.ValidateFamily(familyId);
+        return ComputeOrbit(familyId, centerX, centerY, maxIterations, precisionBits, true, out pointCount);
+    }
+
+    private static double[] ComputeOrbit(string familyId, string centerX, string centerY,
+        int maxIterations, int precisionBits, bool dd, out int pointCount)
+    {
         var cr = BigFloat.Parse(centerX, precisionBits);
         var ci = BigFloat.Parse(centerY, precisionBits);
         var four = BigFloat.FromInt(4, precisionBits);
-        var zr = BigFloat.Zero(precisionBits);
-        var zi = BigFloat.Zero(precisionBits);
-
-        var orbit = new List<double>((maxIterations + 1) * 2) { 0.0, 0.0 };
-        for (int n = 1; n <= maxIterations; n++)
+        var r = BigFloat.Zero(precisionBits);
+        var i = r;
+        int stride = dd ? 4 : 2;
+        var orbit = new List<double>((maxIterations + 1) * stride);
+        void Append(BigFloat value)
         {
-            var r2 = zr * zr;
-            var i2 = zi * zi;
-            var twoRi = zr * zi;
-            twoRi = twoRi + twoRi;
-            var newR = r2 - i2 + cr;
-            var newI = twoRi + ci;
-            zr = newR;
-            zi = newI;
-            orbit.Add(zr.ToDouble());
-            orbit.Add(zi.ToDouble());
-            var norm = zr * zr + zi * zi;
-            if (norm > four) break;
+            if (dd)
+            {
+                var (hi, lo) = value.ToDoubleDouble();
+                orbit.Add(hi);
+                orbit.Add(lo);
+            }
+            else orbit.Add(value.ToDouble());
         }
-        pointCount = orbit.Count / 2;
+
+        for (int n = 0; n <= maxIterations; n++)
+        {
+            if (n > 0) (r, i) = FractalOracle.Step(familyId, r, i, cr, ci);
+            Append(r);
+            Append(i);
+            if (r * r + i * i > four) break;
+        }
+        pointCount = orbit.Count / stride;
         return orbit.ToArray();
     }
 }

@@ -59,25 +59,18 @@ public struct PixelData
     public float Smooth;
 }
 
-/// <summary>
-/// ComputeSharp renderer with three tiers, chosen by horizontal span:
-///   span &gt; 0.01, Final   → direct FP64 iteration
-///   span &gt; 0.01, Preview → direct FP32 iteration
-///   span &lt;= 0.01         → FP64 perturbation against a BigFloat reference
-///                             orbit (Heiland-Allen rebasing, as validated by
-///                             the Round 2 spikes), at whatever size/cap the
-///                             caller asked for (preview = smaller + lower cap)
-/// FP64 dispatches are banded (128 rows per dispatch) with cancellation
-/// checks between bands, keeping individual dispatches short and Stop
-/// responsive. If the device has no FP64 support, everything falls back to
-/// FP32 direct and the tier string says so.
-/// Known Round 3 limit: perturbation Δc is computed in double, so spans
-/// below ~1e-300 would underflow; the interactive camera is decimal-based
-/// (span &gt;= ~1e-28) and Round 4 owns the rescaled-delta path.
-/// </summary>
+public struct OrbitPointF
+{
+    public float Re;
+    public float Im;
+}
+
+/// <summary>Direct shallow renders and banded perturbation against a BigFloat orbit.</summary>
 public sealed class ComputeSharpRenderer : IFractalRenderer
 {
     public const double PerturbationSpanThreshold = 0.01;
+    private static readonly BigFloat DeepThreshold = BigFloat.Parse("0.01", 128);
+    private static readonly BigFloat DdThreshold = BigFloat.Parse("1e-13", 128);
     private const int BandRows = 128;
 
     private readonly object _gpuLock = new();
@@ -98,6 +91,9 @@ public sealed class ComputeSharpRenderer : IFractalRenderer
 
     private RenderResult Render(RenderRequest req, CancellationToken ct)
     {
+        if (req.FamilyId != Fractals.MandelbrotId)
+            throw new NotSupportedException($"Unsupported render family {req.FamilyId}.");
+
         lock (_gpuLock)
         {
             ct.ThrowIfCancellationRequested();
@@ -110,23 +106,65 @@ public sealed class ComputeSharpRenderer : IFractalRenderer
             string tier;
             int orbitLength = 0, precisionBits = 0;
 
-            bool perturbation = _fp64 && spanX <= PerturbationSpanThreshold;
-            if (perturbation)
+            var span = BigFloat.Parse(req.HorizontalSpan, 128);
+            if (_fp64 && span <= DeepThreshold)
             {
-                tier = "perturbation-fp64";
+                bool preview = req.Quality == RenderQuality.Preview;
+                bool dd = !preview && span < DdThreshold;
                 precisionBits = ReferenceOrbit.PrecisionBitsForSpan(req.HorizontalSpan, w);
-                double[] orbit = ReferenceOrbit.Compute(
-                    req.CenterX, req.CenterY, cap, precisionBits, out int pointCount);
-                orbitLength = pointCount;
-                using var orbitBuffer = _device.AllocateReadOnlyBuffer(orbit);
+                double[] orbit = dd
+                    ? ReferenceOrbit.ComputeDd(req.FamilyId, req.CenterX, req.CenterY, cap, precisionBits, out orbitLength)
+                    : ReferenceOrbit.Compute(req.CenterX, req.CenterY, cap, precisionBits, out orbitLength);
+                int last = orbitLength - 1;
+                var vertical = span * BigFloat.FromInt(h, 128) / BigFloat.FromInt(w, 128);
                 using var buffer = _device.AllocateReadWriteBuffer<PixelData>(w * h);
-                for (int y0 = 0; y0 < h; y0 += BandRows)
+                void Bands(Action<int, int> dispatch)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    int rows = Math.Min(BandRows, h - y0);
-                    var kernel = new PerturbationKernel(
-                        orbitBuffer, buffer, w, h, y0, spanX, spanY, cap, pointCount - 1);
-                    _device.For(w, rows, kernel);
+                    // A full DD band at 480 x 128 x 1500 lost the RTX 4070 device.
+                    // Bound DD work to roughly six million pixel iterations per dispatch.
+                    int band = BandRows;
+                    if (dd)
+                    {
+                        long groupWork = 8L * w * Math.Max(1, cap);
+                        band = 8 * (int)Math.Clamp(6_000_000 / groupWork, 1, BandRows / 8);
+                    }
+                    for (int y = 0; y < h; y += band)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        dispatch(y, Math.Min(band, h - y));
+                    }
+                }
+
+                if (preview)
+                {
+                    tier = "perturbation-rescaled-fp32";
+                    var points = new OrbitPointF[orbitLength];
+                    for (int j = 0; j < points.Length; j++)
+                        points[j] = new OrbitPointF { Re = (float)orbit[2 * j], Im = (float)orbit[2 * j + 1] };
+                    using var reference = _device.AllocateReadOnlyBuffer(points);
+                    var (mx, ex) = span.ToFloatDecomposed();
+                    var (my, ey) = vertical.ToFloatDecomposed();
+                    int exp = Math.Min(ex, ey);
+                    mx = (float)Math.ScaleB(mx, ex - exp);
+                    my = (float)Math.ScaleB(my, ey - exp);
+                    Bands((y, rows) => _device.For(w, rows, new PerturbationRescaledFp32Kernel(
+                        reference, buffer, w, h, y, mx, my, exp, cap, last)));
+                }
+                else if (dd)
+                {
+                    tier = "perturbation-dd";
+                    using var reference = _device.AllocateReadOnlyBuffer(orbit);
+                    var sx = span.ToDoubleDouble();
+                    var sy = vertical.ToDoubleDouble();
+                    Bands((y, rows) => _device.For(w, rows, new PerturbationDdKernel(
+                        reference, buffer, w, h, y, sx.Hi, sx.Lo, sy.Hi, sy.Lo, cap, last)));
+                }
+                else
+                {
+                    tier = "perturbation-fp64";
+                    using var reference = _device.AllocateReadOnlyBuffer(orbit);
+                    Bands((y, rows) => _device.For(w, rows, new PerturbationKernel(
+                        reference, buffer, w, h, y, spanX, spanY, cap, last)));
                 }
                 pixels = buffer.ToArray();
             }
@@ -317,6 +355,206 @@ internal readonly partial struct DirectFp32Kernel(
                 pixel.Smooth = n + 1 - Hlsl.Log2(0.5f * Hlsl.Log2(norm));
                 break;
             }
+        }
+        pixels[y * width + x] = pixel;
+    }
+}
+
+[ThreadGroupSize(16, 8, 1)]
+[RequiresDoublePrecisionSupport]
+[CompileOptions(CompileOptions.Default | CompileOptions.IeeeStrictness)]
+[GeneratedComputeShaderDescriptor]
+internal readonly partial struct PerturbationDdKernel(
+    ReadOnlyBuffer<double> orbit,
+    ReadWriteBuffer<PixelData> pixels,
+    int width, int height, int yOffset,
+    double spanXHi, double spanXLo, double spanYHi, double spanYLo,
+    int limit, int last) : IComputeShader
+{
+    // IEEE strictness keeps reassociation from erasing the rounding errors.
+    private static Double2 TwoSum(double a, double b)
+    {
+        double s = a + b;
+        double v = s - a;
+        return new Double2(s, (a - (s - v)) + (b - v));
+    }
+
+    private static Double2 QuickTwoSum(double a, double b)
+    {
+        double s = a + b;
+        return new Double2(s, b - (s - a));
+    }
+
+    private static Double2 TwoProd(double a, double b)
+    {
+        double p = a * b;
+        double sa = 134217729.0 * a;
+        double sb = 134217729.0 * b;
+        double ah = sa - (sa - a), al = a - ah;
+        double bh = sb - (sb - b), bl = b - bh;
+        return new Double2(p, (((ah * bh - p) + ah * bl) + al * bh) + al * bl);
+    }
+
+    private static Double2 DdAdd(Double2 a, Double2 b)
+    {
+        Double2 s = TwoSum(a.X, b.X);
+        Double2 t = TwoSum(a.Y, b.Y);
+        Double2 u = QuickTwoSum(s.X, s.Y + t.X);
+        return QuickTwoSum(u.X, u.Y + t.Y);
+    }
+
+    private static Double2 DdNeg(Double2 a) => new Double2(-a.X, -a.Y);
+    private static Double2 DdSub(Double2 a, Double2 b) => DdAdd(a, DdNeg(b));
+
+    private static Double2 DdMul(Double2 a, Double2 b)
+    {
+        Double2 p = TwoProd(a.X, b.X);
+        return QuickTwoSum(p.X, p.Y + (a.X * b.Y + a.Y * b.X));
+    }
+
+    private static Double2 DdMulDouble(Double2 a, double b)
+    {
+        Double2 p = TwoProd(a.X, b);
+        return QuickTwoSum(p.X, p.Y + a.Y * b);
+    }
+
+    private static int DdCompare(Double2 a, Double2 b)
+    {
+        if (a.X < b.X) return -1;
+        if (a.X > b.X) return 1;
+        if (a.Y < b.Y) return -1;
+        if (a.Y > b.Y) return 1;
+        return 0;
+    }
+
+    private static Double2 Norm(Double2 r, Double2 i) => DdAdd(DdMul(r, r), DdMul(i, i));
+
+    public void Execute()
+    {
+        int x = ThreadIds.X, y = ThreadIds.Y + yOffset;
+        Double2 cx = DdMulDouble(new Double2(spanXHi, spanXLo), ((double)x + 0.5) / width - 0.5);
+        Double2 cy = DdMulDouble(new Double2(spanYHi, spanYLo), 0.5 - ((double)y + 0.5) / height);
+        Double2 dr = new Double2(0, 0), di = new Double2(0, 0);
+        int m = 0;
+        PixelData pixel;
+        pixel.Count = limit;
+        pixel.Smooth = -1;
+        for (int n = 1; n <= limit; n++)
+        {
+            Double2 r = new Double2(orbit[4 * m], orbit[4 * m + 1]);
+            Double2 i = new Double2(orbit[4 * m + 2], orbit[4 * m + 3]);
+            Double2 lr = DdSub(DdMul(r, dr), DdMul(i, di));
+            Double2 li = DdAdd(DdMul(r, di), DdMul(i, dr));
+            Double2 qr = DdSub(DdMul(dr, dr), DdMul(di, di));
+            Double2 qi = DdMul(dr, di);
+            dr = DdAdd(DdAdd(lr * 2.0, qr), cx);
+            di = DdAdd(DdAdd(li * 2.0, qi * 2.0), cy);
+            m++;
+            Double2 wr = DdAdd(new Double2(orbit[4 * m], orbit[4 * m + 1]), dr);
+            Double2 wi = DdAdd(new Double2(orbit[4 * m + 2], orbit[4 * m + 3]), di);
+            Double2 norm = Norm(wr, wi);
+            if (DdCompare(norm, new Double2(4, 0)) > 0)
+            {
+                pixel.Count = n;
+                pixel.Smooth = n + 1 - Hlsl.Log2(0.5f * Hlsl.Log2((float)norm.X));
+                break;
+            }
+            if (DdCompare(norm, Norm(dr, di)) < 0)
+            {
+                dr = wr;
+                di = wi;
+                m = 0;
+            }
+            if (m == last) break;
+        }
+        pixels[y * width + x] = pixel;
+    }
+}
+
+[ThreadGroupSize(16, 8, 1)]
+[GeneratedComputeShaderDescriptor]
+internal readonly partial struct PerturbationRescaledFp32Kernel(
+    ReadOnlyBuffer<OrbitPointF> orbit,
+    ReadWriteBuffer<PixelData> pixels,
+    int width, int height, int yOffset,
+    float spanManX, float spanManY, int spanExp,
+    int limit, int last) : IComputeShader
+{
+    private static Float2 Cmul(Float2 a, Float2 b) =>
+        new Float2(a.X * b.X - a.Y * b.Y, a.X * b.Y + a.Y * b.X);
+
+    private static bool IsZero(Float2 v) => v.X == 0 && v.Y == 0;
+
+    private static int FloorLog2(Float2 v) => (int)Hlsl.Floor(Hlsl.Log2(Hlsl.Length(v)));
+
+    // ComputeSharp 3.2 exposes vector ldexp directly.
+    private static Float2 ScalePow2(Float2 v, int k) => Hlsl.Ldexp(v, k);
+
+    private static Float2 Align(Float2 term, int exponent, int effective, int largest)
+    {
+        if (effective < largest - 60) return new Float2(0, 0);
+        // Normalize by 2^(exponent-effective), then align by 2^(effective-largest).
+        return ScalePow2(term, exponent - largest);
+    }
+
+    public void Execute()
+    {
+        int x = ThreadIds.X, y = ThreadIds.Y + yOffset;
+        Float2 u = new Float2(((float)x + 0.5f) / width - 0.5f, 0.5f - ((float)y + 0.5f) / height);
+        Float2 dc = u * new Float2(spanManX, spanManY);
+        int dcEffective = IsZero(dc) ? -1000000000 : spanExp + FloorLog2(dc);
+        Float2 m = new Float2(0, 0);
+        int e = 0, index = 0;
+        PixelData pixel;
+        pixel.Count = limit;
+        pixel.Smooth = -1;
+        for (int n = 1; n <= limit; n++)
+        {
+            Float2 sum = dc;
+            int largest = spanExp;
+            if (!IsZero(m))
+            {
+                Float2 z = new Float2(orbit[index].Re, orbit[index].Im);
+                Float2 linear = 2.0f * Cmul(z, m);
+                Float2 square = Cmul(m, m);
+                int le = IsZero(linear) ? -1000000000 : e + FloorLog2(linear);
+                int qe = 2 * e + FloorLog2(square);
+                largest = Hlsl.Max(le, Hlsl.Max(qe, dcEffective));
+                sum = Align(linear, e, le, largest) + Align(square, 2 * e, qe, largest)
+                    + Align(dc, spanExp, dcEffective, largest);
+            }
+
+            m = sum;
+            e = 0;
+            if (!IsZero(sum))
+            {
+                int k = FloorLog2(sum);
+                m = ScalePow2(sum, -k);
+                e = largest + k;
+            }
+            index++;
+            Float2 w = new Float2(orbit[index].Re, orbit[index].Im);
+            if (e >= -50) w += ScalePow2(m, e);
+            float norm = Hlsl.Dot(w, w);
+            if (norm > 4)
+            {
+                pixel.Count = n;
+                pixel.Smooth = n + 1 - Hlsl.Log2(0.5f * Hlsl.Log2(norm));
+                break;
+            }
+            if (IsZero(w))
+            {
+                m = w;
+                e = 0;
+                index = 0;
+            }
+            else if (!IsZero(m) && Hlsl.Log2(Hlsl.Length(w)) < e + Hlsl.Log2(Hlsl.Length(m)))
+            {
+                e = FloorLog2(w);
+                m = ScalePow2(w, -e);
+                index = 0;
+            }
+            if (index == last) break;
         }
         pixels[y * width + x] = pixel;
     }

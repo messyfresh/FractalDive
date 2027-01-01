@@ -182,5 +182,91 @@ public readonly struct BigFloat : IComparable<BigFloat>
         return Sign * Math.ScaleB(m, Exp + drop);
     }
 
+    public static BigFloat FromDouble(double value, int precision)
+    {
+        if (!double.IsFinite(value)) throw new ArgumentOutOfRangeException(nameof(value));
+        if (value == 0) return Zero(precision);
+        long bits = BitConverter.DoubleToInt64Bits(value);
+        int exponent = (int)((bits >> 52) & 2047);
+        long fraction = bits & ((1L << 52) - 1);
+        if (exponent != 0) fraction |= 1L << 52;
+        return Make(bits < 0 ? -1 : 1, fraction, Math.Max(1, exponent) - 1075, precision);
+    }
+
+    public (double Hi, double Lo) ToDoubleDouble()
+    {
+        double hi = ToDouble();
+        return (hi, (this - FromDouble(hi, Precision)).ToDouble());
+    }
+
+    public BigFloat Abs() => Sign < 0 ? -this : this;
+
+    public BigFloat ScaleByPow2(int k) =>
+        IsZero ? this : new(Sign, Mantissa, Exp + k, Precision);
+
+    public static BigFloat operator /(BigFloat a, BigFloat b)
+    {
+        if (b.IsZero) throw new DivideByZeroException();
+        if (a.IsZero) return Zero(a.Precision);
+        // Choose a shift giving exactly Precision bits before rounding.
+        int shift = b.Precision - 1;
+        BigInteger numerator = a.Mantissa << shift;
+        if (numerator < (b.Mantissa << (a.Precision - 1)))
+        {
+            numerator <<= 1;
+            shift++;
+        }
+        BigInteger q = BigInteger.DivRem(numerator, b.Mantissa, out var rem);
+        if (rem + rem >= b.Mantissa) q++;
+        return Make(a.Sign * b.Sign, q, a.Exp - b.Exp - shift, a.Precision);
+    }
+
+    private double NormalizedMagnitude() =>
+        Math.ScaleB((double)(Mantissa >> (Precision - 53)), -52);
+
+    public double Log2Approx() => IsZero ? double.NegativeInfinity :
+        Exp + Precision - 1 + Math.Log2(NormalizedMagnitude());
+
+    public (float Mantissa, int Exponent) ToFloatDecomposed()
+    {
+        if (IsZero) return (0, 0);
+        float m = (float)NormalizedMagnitude();
+        int e = Exp + Precision - 1;
+        return m == 2 ? (Sign, e + 1) : (Sign * m, e);
+    }
+
+    public string ToCanonicalString() =>
+        ToDecimalString((int)Math.Ceiling(Precision * Math.Log10(2)) + 2);
+
+    public string ToDecimalString(int significantDigits)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(significantDigits);
+        if (IsZero) return "0";
+        var invariant = CultureInfo.InvariantCulture;
+        BigInteger integer = Exp >= 0 ? Mantissa << Exp : Mantissa * BigInteger.Pow(5, -Exp);
+        string digits = integer.ToString(invariant);
+        int exp10 = digits.Length - 1 + Math.Min(Exp, 0);
+        if (digits.Length > significantDigits)
+        {
+            bool up = digits[significantDigits] >= '5';
+            digits = digits[..significantDigits];
+            if (up)
+            {
+                digits = (BigInteger.Parse(digits, invariant) + 1).ToString(invariant);
+                if (digits.Length > significantDigits) exp10++;
+            }
+        }
+        digits = digits.TrimEnd('0');
+        string sign = Sign < 0 ? "-" : "";
+        if (exp10 is < -6 or > 21)
+        {
+            string fraction = digits.Length > 1 ? digits[1..] : "0";
+            return $"{sign}{digits[0]}.{fraction}e{exp10.ToString("+0;-0", invariant)}";
+        }
+        if (exp10 < 0) return sign + "0." + new string('0', -1 - exp10) + digits;
+        int point = exp10 + 1;
+        return sign + (point >= digits.Length ? digits.PadRight(point, '0') : digits.Insert(point, "."));
+    }
+
     public override string ToString() => ToDouble().ToString("R", CultureInfo.InvariantCulture);
 }

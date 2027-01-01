@@ -173,7 +173,7 @@ public class RendererTests
         var renderer = new ComputeSharpRenderer();
         var result = await renderer.RenderAsync(new RenderRequest(
             LadderX, LadderY, "0.000000003", 480, 270, 300, RenderQuality.Preview));
-        Assert.Equal("perturbation-fp64", result.Stats.Tier);
+        Assert.Equal("perturbation-rescaled-fp32", result.Stats.Tier);
         Assert.Equal(480 * 270, result.Counts.Length);
     }
 
