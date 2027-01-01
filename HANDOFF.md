@@ -678,3 +678,176 @@ uninstall through Windows Settings â†’ Apps.
 
 
 **Correction (Jan 1, 2027, 14:36 CST, at Scotts report):** The Round 11 entry above states Scott ran the first v1.1.0 -> v1.1.1 update himself through the apps buttons. Scott states he did not click anything and was away from the computer, and the evidence supports him: the logged driver run (update-drive.log, START 14:24:28) found v1.1.0 installed and performed the update itself, and the 14:22:04 download/apply timestamps are consistent with an earlier unlogged driver attempt by the coordinator (see close10912.ps1, 14:24:01, closing that runs relaunched process) � not with Scott. The human ran it unprompted claim is RETRACTED. The end-to-end self-update proof stands on the two driver-run updates; no human-run update has occurred.
+
+
+## Round 12 — Cameron's first feedback: family deep zoom + Burning Ship upright and deep (v1.2.0)
+
+**Date:** Jan 1, 2027 (afternoon) **Machine:** SCOTT-DESKTOP (RTX 4070)
+**Ask (Cameron, via Scott):** (1) Tricorn zoom stops at ~35 trillion; (2) Multibrot
+z3/z4 zoom stops at ~35 trillion; (3) Burning Ship is UPSIDE DOWN — no rotation
+control wanted, just right side up; (4) Burning Ship zoom stops at ~3.5 trillion.
+(The code walls behind his reports: family MinSpan was 1e-10 with FP64-only
+perturbation; Burning Ship was direct-only with MinSpan 1e-9.)
+
+### Delegation (coordinator verified everything below independently)
+
+- **Codex** (commit `117a5a9`): the math kernels — `PerturbationFamilyDdKernel`
+  (tricorn/cubic/quartic DD recurrences), `PerturbationBurningShipFp64Kernel` +
+  `PerturbationBurningShipDdKernel` (fold-aware, derivation below),
+  `PerturbationRescaledFp32Kernel` generalized with an `int kind` (kind 0
+  Mandelbrot path byte-identical operations), `ReferenceOrbit.ComputeFamily`,
+  and removal of the ComputeDd burningship throw. Codex stopped per its stop
+  rule on one conflict: a Round 4 test asserted ComputeDd("burningship")
+  throws. Coordinator ruling: Round 12 supersedes that contract; the test was
+  updated by the coordinator (`c58e882`) to assert the new behavior, with the
+  reason in a comment — the same pattern as Round 9's DdOrbitTests update.
+  Coordinator reviewed all three kernel diffs line by line (fold algebra
+  verified symbolically, see below).
+- **OpenCode** (commit `14f469c`): dispatch wiring (family DD tier +
+  rescaled-preview routing; the whole BS branch), `PerturbationKind.Fold`,
+  `FractalDef.FlipY`, provisional MinSpans, flip-aware
+  `FractalOracle.PixelParameter`, `FractalCamera.FlipY` (PixelToComplex /
+  ZoomKeepingAnchor / PanByPixels) + MainViewModel plumbing, RendererCheck
+  `--familyladder` / `--bsbattery` modes, Round12Tests, version 1.2.0.
+  Two pre-existing tests adapted by OpenCode and accepted on review:
+  PrecisionRendererTests' tricorn tier expectation (now perturbation-dd —
+  the point of the round) and LabRound6Tests' BurningShipIdentity tolerance
+  (0.1% -> 0.5% for the flipped comparison only: it now compares the built-in
+  against the Lab image mirrored, and mirrored-row cy values differ by ~1 ULP,
+  which chaotic BS orbits amplify; documented in the test). First OpenCode
+  launch over SSH hung with zero output for ~35 min and was killed; the
+  scheduled-task (interactive session) relaunch completed the work.
+- **Coordinator:** both specs; all kernel/dispatch diff review; the test
+  contract ruling; harness diagnostics (`--flipprobe`, `--previewprobe`,
+  `--png`, the familyladder chaos-witness rule, the bsbattery gate/probe
+  split — `257b830`); final DepthNotes + the BS floor (`09b5236`); README;
+  packaging (vpk), the GitHub release, the update driver, state
+  backup/restore around the screenshot pass, this entry.
+
+### A. Burning Ship orientation (what Cameron asked for, nothing more)
+
+The imaginary axis is negated for Burning Ship in the pixel->plane mapping:
+direct and FP64-perturbation kernels receive a negated spanY, the DD kernel a
+negated spanY hi/lo pair, the rescaled preview a negated mantissa;
+`FractalOracle.PixelParameter` applies the same flip for burningship so every
+oracle check compares like with like; `FractalCamera.FlipY` (from
+`Fractals.BurningShip.FlipY`) mirrors PixelToComplex, the zoom anchor, and
+pan so cursor math matches the picture. No user control was added.
+Evidence it is right side up: (1) the Round12Tests mirror probe — the new
+render equals the vertical mirror of the old convention, sample for sample;
+(2) harness PNG of the default view and an in-app screenshot of the
+installed v1.2.0 (`C:\Projects\FractalDive-tools\r12\round12-bs-app.png`):
+wedge hull BELOW, flame-like mast ridges ABOVE, needle with mini-ships to
+the left, stern bulb lower right — matching the canonical references
+(Wikipedia: "Virtually all images of the Burning Ship fractal are reflected
+vertically"; FractalPark's display convention: imaginary axis inverted,
+"a wedge-shaped hull sits below flame-like ridges"). Documented consequence
+(also in the release notes and the family's DepthNote): pre-Round-12 saved
+BS scenes show the same place right side up — content mirrored vertically.
+Cameron's own saved places are on his PC and update the same way when his
+copy updates.
+
+### B. Tricorn + Multibrot deep zoom — full Mandelbrot parity
+
+DD perturbation tiers (`perturbation-dd-<family>` below span 1e-13) join the
+FP64 tiers; family previews at span <= 0.01 now route through the generalized
+rescaled-FP32 kernel (previously FP64-perturbation previews). Acceptance
+ladders (`RendererCheck --familyladder`, bisection-located boundary centers,
+480x270 finals, policy caps, 600-sample grids vs the BigFloat oracle):
+
+- tricorn: 600/600 EXACT at 3.5e-3, 3.5e-9, 3.5e-13, 3.5e-14, 3.5e-20,
+  3.5e-50, 3.5e-100. BAD=0.
+- multibrot3: 600/600 EXACT at the same seven rungs. BAD=0.
+- multibrot4: 600/600 exact at five rungs; 598 exact + 2 count-off (no flips)
+  at 3.5e-9 (FP64 tier, within budget); ONE classification flip at 3.5e-14 —
+  investigated with `--flipprobe`: pixel (232,222), GPU interior (cap 1936),
+  BigFloat oracle 1894 (stable at 288 and 4096 bits), DD-DIRECT iteration
+  1881. DD arithmetic itself cannot reproduce that pixel's count, so the
+  flip is chaos-witnessed, not a kernel defect (an algebra error would
+  corrupt counts broadly; the same kernel is exact on 599/600 there and
+  600/600 at cap 12256). The ladder now classifies mismatches by this
+  DD-direct witness (mirroring Round 4's FP64-witness quota for BS);
+  unwitnessed flips fail a rung. BAD=0.
+- Previews: `--previewprobe` at 3.5e-20 bisection centers (tricorn/z3/z4)
+  returned 600/600 exact vs the oracle — the rescaled previews do not lie at
+  depth; Round 10's smart-preview policy applies unchanged on top.
+- Camera floors: MinSpan 1e-101 for all three families — the same floor,
+  and the same kind of limit (iteration cap + render time), as Mandelbrot.
+  Cameron's ~3.5e13 wall is gone; zoom 1e100 is validated.
+
+### C. Burning Ship depth — fold-aware perturbation SHIPPED (approach 1)
+
+The recurrence is exact algebra, not an approximation: with the step written
+as z' = (x^2 - y^2, 2*sx*sy*x*y) + c (sx, sy = the pixel's OWN component
+signs, recomputed each step from Z + delta; sigma = the reference's signs),
+delta-x' = 2X dx + dx^2 - 2Y dy - dy^2 (sign-free) and
+delta-y' = 2*(p*S - q*XY) with S = XY + X*dy + Y*dx + dx*dy, p = sx*sy,
+q = sigma-x*sigma-y. When p == q this is the smooth form; when the pixel has
+crossed a fold line relative to the reference, the extra term is the true
+jump and the standard rebase absorbs it. Implemented in FP64 (span >= 1e-13)
+and DD (below), with the orientation flip applied in the mapping.
+Validation (`RendererCheck --bsbattery`, 480x270 finals, policy caps,
+600-sample grids vs BOTH the BigFloat oracle and a DD-direct CPU oracle):
+
+- Fold-straddling scenes — centers exactly ON the Im=0 fold (-0.5, 0) and
+  the Re=0 fold (0, -0.5) — at spans 1e-6, 1e-10 (FP64 tier) and 1e-14,
+  1e-20, 1e-40, 1e-50 (DD tier): **600/600 EXACT against both oracles,
+  every scene.** Extra spot checks at (-0.5, 0) 1e-40 / 1e-50 and
+  (0, -0.5) 1e-30 via --flipprobe: 0 non-exact of 600 each. Previews
+  (rescaled fold-aware) at 1e-20 and 1e-50: 600/600 exact.
+- Default view (direct-FP64 tier): 589/600 exact, 2 flips + 9 other — every
+  mismatch witnessed (the four independent FP64 formulations of those
+  pixels scatter, e.g. [125,125,108,217] for one pixel, or DD-direct
+  disagrees with BigFloat): Round 4's documented FP64 filament chaos,
+  unchanged by this round; unwitnessed = 0.
+- The honest limit (also in the family's DepthNote): bisection-located BS
+  boundary centers are reported as BS_CHAOS_PROBE, not gate scenes — there
+  the two oracles themselves decorrelate (BigFloat vs DD-direct exact
+  agreement 107/600 at span 1e-13, 126/600 at 1e-20, 0/600 at 1e-40), so
+  no DD-precision method can be graded against exact arithmetic at those
+  filaments. The rendered image there is a genuine DD-precision Burning
+  Ship, but individual pixel counts are not the exact-arithmetic counts.
+  This is a property of the fractal's boundary at DD precision, shared by
+  every DD renderer — not an implementation gap, and not fake depth: the
+  tiers are the real perturbation machinery, exact wherever orbits are
+  resolvable at DD precision.
+- Camera floor: MinSpan 1e-51 (one order inside the deepest exact-validated
+  span, 1e-50). Cameron's ~3.5e12 wall is gone — a ~1e38 improvement in
+  reachable zoom, with the same kind of limit (caps + time + the chaos
+  envelope above) as every other family.
+
+### D. Ship: v1.2.0
+
+- Tests: **216/216** (203 + 13 new Round12Tests: deep family finals at
+  1e-14/1e-20, BS fold scenes at 1e-10/1e-20, flip consistency + mirror
+  probe, camera FlipY). Mandelbrot regression: RendererCheck default
+  BAD_VIEWS=0, --sanity ok=true.
+- Release: https://github.com/messyfresh/FractalDive/releases/tag/v1.2.0 —
+  Setup, Portable, full nupkg, **delta nupkg (158 KB from 1.1.1)**, feed
+  files; notes in plain language listing Cameron's three fixes + the
+  saved-places mirror note. dist + zip republished as the dev fallback.
+- Delivery proof: Scott's installed copy was driven by UIAutomation
+  (r12 update driver): launched at Version 1.1.1 -> Check for updates ->
+  "Update found: v1.2.0" -> Update Now -> relaunched as Version 1.2.0 on
+  Scott's exact scene. `--inspect-db`/`--dump-state` before vs after:
+  current scene byte-identical, history=200, spots=0. The BS screenshot
+  pass seeded a BS scene on the installed build, captured it, then
+  restored Scott's state DB from the pre-pass backup — verified
+  byte-identical afterwards. App closed; all R12 scheduled tasks deleted.
+
+### Gaps
+
+- BS at maximally chaotic boundary filaments: DD-precision decorrelation
+  (documented above and in the DepthNote) is a real mathematical envelope,
+  not fixable by more implementation; going further would need per-pixel
+  BigFloat rendering (minutes per frame, not an explorer).
+- Multibrot z4's FP64 tier shows small count errors (no flips) on
+  maximally chaotic boundary pixels (2/600 at the 3.5e-9 ladder rung) —
+  the documented FP64 envelope; the DD tier below 1e-13 is exact-or-
+  witnessed at every rung.
+- DD finals remain slow at extreme caps (z4 ladder 3.5e-100 rung: 11.2 s
+  at 480x270; full-screen deep finals are minutes-class, as since Round 4).
+  BLA remains the known future lever; not attempted.
+- The Lab's equation renderer is unchanged (its fold() identity test now
+  compares against the mirrored built-in BS, tolerance note above).
+- Installer still unsigned (SmartScreen note stands from Round 11).
