@@ -77,13 +77,24 @@ if (args is ["--ascii", var acx, var acy, var aspan, var acap])
     return 0;
 }
 
-if (args is ["--ladder"])
+if (args is ["--ladder"] or ["--ladder", _])
 {
     var rungs = new (string Zoom, string Span)[]
     {
         ("1", "3.5"), ("1e6", "3.5e-6"), ("1e14", "3.5e-14"),
         ("1e20", "3.5e-20"), ("1e50", "3.5e-50"), ("1e100", "3.5e-100"),
     };
+    if (args.Length == 2)
+    {
+        var labels = args[1].Split(',', StringSplitOptions.TrimEntries);
+        foreach (string label in labels)
+        {
+            if (rungs.Any(rung => rung.Zoom == label)) continue;
+            Console.Error.WriteLine($"Unknown ladder zoom label '{label}'.");
+            return 2;
+        }
+        rungs = rungs.Where(rung => labels.Contains(rung.Zoom)).ToArray();
+    }
     int badRungs = 0;
     foreach (var (zoomLabel, spanText) in rungs)
     {

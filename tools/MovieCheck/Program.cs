@@ -4,7 +4,7 @@ using FractalDive.Core;
 // MovieCheck — Round 5 acceptance harness. Drives the REAL movie engine
 // (product renderer + FFmpeg) the way the app does, and prints the
 // evidence Scout verifies:
-//   MovieCheck acceptance [--policy keep|center] [--out DIR] [--seconds 5]
+//   MovieCheck acceptance [--policy keep|center] [--quality preview|final] [--out DIR] [--seconds 5]
 //       Seahorse Valley 5 s / 30 fps / 1920x1080 movie from span 3.5e-6,
 //       zooming x32 deeper toward the point at pixel (1440, 270).
 //       Runs the grounded estimator first, prints estimate vs actual.
@@ -24,6 +24,13 @@ string mode = args.Length > 0 ? args[0] : "acceptance";
 
 if (mode == "acceptance")
 {
+    string qualityName = Arg("--quality", "final");
+    if (args is [.., "--quality"] || qualityName is not ("preview" or "final"))
+    {
+        Console.Error.WriteLine("--quality requires preview or final.");
+        return 2;
+    }
+    var quality = qualityName == "preview" ? RenderQuality.Preview : RenderQuality.Final;
     var policy = Arg("--policy", "keep") == "center"
         ? MovieCameraPolicy.CenterTheClick
         : MovieCameraPolicy.KeepClickedPointAtScreenPosition;
@@ -37,14 +44,14 @@ if (mode == "acceptance")
     var plan = MoviePlan.FromCamera(cam, scene, 1440, 270, 1920, 1080,
         fps: 30, frameCount: MoviePlan.FrameCountFor(30, seconds), policy, endCam.SpanString);
 
-    Console.WriteLine($"PLAN policy={policy} frames={plan.FrameCount} endSpan={plan.EndSpan}");
+    Console.WriteLine($"PLAN policy={policy} frames={plan.FrameCount} endSpan={plan.EndSpan} quality={quality}");
     Console.WriteLine($"END  center=({plan.EndScene.CenterX}, {plan.EndScene.CenterY}) span={plan.EndScene.HorizontalSpan}");
 
     var renderer = new ComputeSharpRenderer();
     Console.WriteLine($"Renderer device: {renderer.DeviceName}, FP64={renderer.HasDoublePrecision}");
 
     var estSw = Stopwatch.StartNew();
-    var estimate = await MovieEstimate.MeasureAsync(renderer, plan, RenderQuality.Final);
+    var estimate = await MovieEstimate.MeasureAsync(renderer, plan, quality);
     estSw.Stop();
     Console.WriteLine($"ESTIMATE {estimate.EstimatedSeconds:F1} s (measuring took {estSw.Elapsed.TotalSeconds:F1} s)");
     Console.WriteLine($"ESTIMATE-METHOD {estimate.Method}");
@@ -58,7 +65,7 @@ if (mode == "acceptance")
 
     var runner = new MovieJobRunner(renderer);
     var wall = Stopwatch.StartNew();
-    var result = await runner.RunAsync(plan, outDir, RenderQuality.Final, estimate, progress);
+    var result = await runner.RunAsync(plan, outDir, quality, estimate, progress);
     wall.Stop();
 
     Console.WriteLine($"RESULT success={result.Success} cancelled={result.Cancelled} encoder={result.EncoderUsed} " +
@@ -131,5 +138,5 @@ if (mode == "cancel")
     return ok ? 0 : 1;
 }
 
-Console.WriteLine("usage: MovieCheck acceptance [--policy keep|center] [--out DIR] [--seconds 5] | MovieCheck cancel [--out DIR]");
+Console.WriteLine("usage: MovieCheck acceptance [--policy keep|center] [--quality preview|final] [--out DIR] [--seconds 5] | MovieCheck cancel [--out DIR]");
 return 2;
