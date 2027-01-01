@@ -49,6 +49,7 @@ Running log of the build, round by round. Each entry records what was done, the 
   - One deviation from Astra's script: his `%020d.png` image2 pattern fails on this FFmpeg build ("no file … in the range 0-4"); a generated ffconcat list + `-fps_mode passthrough` was used instead, changing only the input method. Details and failed intermediate attempts are in the benchmark doc.
 - Gaps: the off-center batch-of-stills camera-path probe was not run this round (carries to Round 2 gate work); the MP4 has not been eyeballed or KineMaster-tested yet (needs Cameron's editing device); nothing here measures Cameron's PC or deep (10¹⁰⁰-class) performance.
 
+**G1 ratification (Scout, Jan 1, 2027):** Scout independently verified the Round 2 commits on GitHub (3b165d5 and ancestors) and RATIFIES Gate G1 as decided below: interactive engine = ComputeSharp, presentation = staged copy (readback -> WriteableBitmap), export engine = the same custom renderer, FractalShark NOT integrated. Round 3 proceeds on that basis.
 ## Round 2 â€” Phase 0b spikes and the engine gate
 
 **Date:** Jan 1, 2027 (overnight session)

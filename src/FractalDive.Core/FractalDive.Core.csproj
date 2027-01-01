@@ -1,13 +1,19 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <!-- Windows TFM: ComputeSharp 3.2 requires it (same as the Round 2 spikes). -->
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+    <!-- 10.0.16: the patched 10.0.x line. It pulls SQLitePCLRaw 2.1.14,
+         which clears GHSA-2m69-gcr7-jv3q (the 2.1.11 advisory that forced
+         the 11.0.1 pin in Round 2). Verified at restore: no NU1903. -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+    <PackageReference Include="ComputeSharp" Version="3.2.0" />
   </ItemGroup>
 
 </Project>

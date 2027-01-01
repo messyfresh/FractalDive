@@ -122,7 +122,7 @@ public class SceneStoreTests : IDisposable
             dir = dir.Parent;
         Assert.NotNull(dir);
         var dll = Path.Combine(dir!.FullName, "tools", "SceneStoreCrashWriter", "bin",
-            "Debug", "net10.0", "SceneStoreCrashWriter.dll");
+            "Debug", "net10.0-windows10.0.19041.0", "SceneStoreCrashWriter.dll");
         Assert.True(File.Exists(dll),
             $"CrashWriter not built at {dll}. Build the full solution first (dotnet build FractalDive.sln).");
         return dll;
