@@ -52,6 +52,13 @@ dotnet run --project src/FractalDive.App
 
 **Installing on another PC** (for example a kid's gaming PC): copy the published `dist\FractalDive` folder (or the zip) to that PC and double-click the exe — no installer, no Store, no admin rights. It needs a DirectX 12 GPU; an NVIDIA RTX 20-series or newer is recommended for deep-zoom speed (any DX12 GPU works). Movie encoding uses NVENC when an NVIDIA card is present and falls back to software encoding otherwise. Install FFmpeg on that PC only if movies are wanted there.
 
+## Install / Update / Uninstall
+
+- **Install:** Download `FractalDiveApp-win-Setup.exe` from the latest release at https://github.com/messyfresh/FractalDive/releases and run it. It installs just for your user (no admin password needed), and creates Desktop and Start Menu shortcuts. The installer is not code-signed yet, so Windows SmartScreen may warn the first time — choose "More info" then "Run anyway". A portable build (`FractalDiveApp-win-Portable.zip`) is on the same release page if you don't want to install.
+- **Update:** Open FractalDive and click "Check for updates". If a newer version exists on GitHub, the app shows it and offers "Update Now" — one click downloads the update, installs it, and restarts FractalDive into the new version. Saved places, history, and settings are stored separately (in `%LocalAppData%\FractalDive`) and are always kept across updates.
+- **Uninstall:** Windows Settings → Apps → find "FractalDive" → Uninstall. That removes the program and its shortcuts. Saved places and settings in `%LocalAppData%\FractalDive` are kept on purpose; delete that folder by hand if you want everything gone.
+- **FFmpeg** is only needed for making movies; exploring fractals works without it (see the FFmpeg note above for how the app finds it).
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

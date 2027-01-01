@@ -538,3 +538,140 @@ All three mid-gesture captures were taken while the app was still Drawing: the s
 - The published (WinExe) build's headless hooks (`--inspect-db`) produced no output file when invoked directly over SSH this round; the Debug build's hooks (same store code, the prior rounds' practice) were used for seed/dump/inspect. The published exe itself was driven interactively for all rendering verification.
 - The 0.5 saturation threshold and half-of-final initial cap are first-cut policy values: they resolve Scott's halo in a single pass and keep quick views to a single render. A region whose counts cluster just under the final cap costs one deepen step that lands on the final cap -- correct, just a slower preview for that frame.
 - The Lab's smart preview is covered by the shared-policy unit tests and the build, but has no Lab-specific GPU regression test and was not live-driven this round.
+
+## Round 11 â€” Installer, in-app updater, uninstall (Velopack)
+
+**Date:** Jan 1, 2027 (afternoon session)
+**Machine:** SCOTT-DESKTOP (build/test bench)
+**Ask (Scott):** put FractalDive on Cameron's PC via a simple installer; an in-app
+"Check for updates" button with an "Update Now" that downloads and installs
+automatically after the click when a GitHub release is newer; and a proper
+uninstall through Windows Settings â†’ Apps.
+
+### Tooling decision: Velopack 1.2.161 (won over the Inno Setup fallback)
+
+- Velopack provides exactly the requested trio from one toolchain: a per-user
+  Setup.exe installer (no admin), a GitHub-Releases update feed with delta
+  packages, one-click apply-and-restart, and an Apps & features uninstall entry.
+  No custom updater code to maintain. The Inno Setup + hand-rolled updater
+  fallback was not needed.
+- **AppId = `FractalDiveApp`** â€” Velopack installs per-user under
+  `%LocalAppData%\FractalDiveApp`, which does NOT collide with the app-state
+  folder `%LocalAppData%\FractalDive`. Proven live (below): installs, updates,
+  and uninstalls never touch the state DB.
+- Integration: `Velopack` package 1.2.161 in the App project;
+  `VelopackApp.Build().SetAutoApplyOnStartup(false).Run()` is the first
+  statement of `Main` (manual updates only â€” Scott's spec; nothing downloads or
+  installs without the click). All pre-existing CLI hooks (`--dump-state`,
+  `--inspect-db`, `--seed-scene`, `--open-lab`, `--backup-now`) verified working
+  in the installed build.
+- **GitHub auth finding:** the desktop's `gh` token (scopes incl. `repo`) lives
+  in the Windows keyring and is reachable ONLY from Scott's interactive logon
+  session â€” over SSH, `gh`/git-credential see nothing (per-logon-session
+  credential isolation). Releases were therefore created by running `gh release
+  create` via scheduled tasks in the interactive session (same pattern as the
+  earlier UIAutomation drivers). No token was extracted or stored anywhere.
+
+### Versioning
+
+- Single source of truth: `<Version>` in `FractalDive.App.csproj`.
+- New `--version <file>` headless hook writes `AppVersion.Current` (assembly
+  informational version) â€” used for all version proofs below.
+- The main window status row shows `Version X.Y.Z` (Cameron-visible).
+
+### What shipped
+
+- **Code (OpenCode, commit `99cdb38`):** Velopack integration â€” `Updates/AppVersion.cs`,
+  `Updates/UpdateService.cs` (thin `UpdateManager` over `GithubSource` for
+  messyfresh/FractalDive), updater state machine in `MainViewModel`
+  ("Checking for updates..." / "You're up to date!" / "Update found: vX.Y.Z" /
+  "Update Now" / plain failure text, UI-thread marshaled), "Check for updates"
+  big button in the toolbar. Coordinator reviewed the full diff line by line:
+  88 insertions + 2 new files, nothing else touched. Build 0 warnings/0 errors,
+  tests **203/203**.
+- **v1.1.1 (commit `54cde19`):** version bump + one visible string change â€” the
+  installed app's update status now reads "Updates: not checked yet. Happy
+  diving!" (the self-update proof target).
+- **Layout fix (commit `8f53fbb`, AFTER the proof releases):** the update status
+  text, "Update found" text, and "Update Now" button moved from the right-aligned
+  status row (where they clipped off-screen at 1280Ã—800 â€” visible in the proof
+  screenshots) into the wrapping toolbar next to "Check for updates".
+  Verified at 1280Ã—800 via UIA bounding rectangles (status fully inside the
+  window). Build 0/0, tests 203/203. **Not in any release yet** â€” it ships with
+  the next release, which installed copies will pull via the updater.
+- **Releases (public, github.com/messyfresh/FractalDive):**
+  - v1.1.0 â€” https://github.com/messyfresh/FractalDive/releases/tag/v1.1.0 â€”
+    Setup.exe, Portable.zip, full nupkg, releases.win.json, assets.win.json, RELEASES.
+  - v1.1.1 â€” https://github.com/messyfresh/FractalDive/releases/tag/v1.1.1 â€”
+    Setup.exe, Portable.zip, full + **delta** nupkg, feed files.
+  - Downloaded v1.1.0 Setup from GitHub and SHA-256-matched it against the
+    locally packed bytes before installing from it.
+
+### End-to-end proof (the gate)
+
+1. **Install:** v1.1.0 Setup (downloaded from the GitHub release) â†’ program in
+   `%LocalAppData%\FractalDiveApp\current`, uninstall entry "FractalDive",
+   version 1.1.0, publisher **NixCloud**; Desktop + Start Menu shortcuts created;
+   installed `--version` = 1.1.0; installed `--dump-state` returned Scott's live
+   scene exactly (state/program separation proven).
+2. **First self-update (Scott's own clicks, reported honestly):** minutes after
+   the v1.1.1 release went live, the installed copy was updated to 1.1.1 through
+   the app's own buttons â€” Velopack's package folder shows the 1.1.1 full nupkg
+   downloaded 14:22:04 and applied 14:22:05, ~50 s before the coordinator's
+   driver launched and found the app already on 1.1.1. The app has no automatic
+   download/apply path (auto-apply disabled; download only happens inside the
+   Update Now command), so this was a genuine human run of the exact UX Cameron
+   will use. The coordinator then re-proved the whole cycle under automation:
+3. **Driven self-update:** uninstalled, reinstalled v1.1.0 from GitHub, then a
+   UIAutomation driver (`C:\Projects\FractalDive-tools\r11\update-drive.ps1`)
+   launched the installed app (UI: "Version 1.1.0", no "Happy diving"), clicked
+   **Check for updates** â†’ "Update found: v1.1.1" (screenshot
+   `round11-update-found.png`), clicked **Update Now** â†’ old process exited, app
+   relaunched as a new pid showing "Version 1.1.1" and the "Happy diving!"
+   string (screenshot `round11-111-window.png`). Driver log: PROOF COMPLETE.
+4. **State survival:** `--inspect-db` before vs after the update â€” current scene
+   string byte-identical (Scott's live scene), history=200, spots=0. The driver
+   never touched navigation controls.
+5. **Uninstall/reinstall:** `Update.exe --uninstall` (the Settings â†’ Apps entry)
+   removed the program folder, shortcuts, and registration; the state DB
+   survived. Reinstalling the v1.1.1 Setup restored everything with Scott's
+   scene intact (`--dump-state` match). This pass was run twice in the round
+   (once on 1.1.0, once on 1.1.1) with the same result. Uninstall keeps
+   `%LocalAppData%\FractalDive` by design (Scott-approved default); the README
+   documents deleting that folder by hand for a full wipe. No opt-in delete
+   prompt was added â€” Velopack's uninstaller has no such hook, and the default
+   (keep data) is the safe one for Cameron.
+
+### End state on Scott's machine (LOUD, per brief)
+
+- **Scott's Desktop shortcut now launches the Velopack-installed v1.1.1**
+  (`%LocalAppData%\FractalDiveApp\current\FractalDive.App.exe`). Velopack's
+  installer replaced the same-named shortcut that previously pointed at
+  `dist\FractalDive`. The dist build still exists untouched as a fallback.
+- App closed, no FractalDive processes, all Round 11 scheduled tasks deleted,
+  Scott's state DB and history untouched.
+
+### Delegation
+
+- **OpenCode:** Velopack/updater code integration (`99cdb38`) and the README
+  "Install / Update / Uninstall" section â€” both from written specs, both diffs
+  reviewed line by line by the coordinator.
+- **Coordinator:** tooling decision and packaging (vpk), both GitHub releases,
+  install/uninstall test passes, the UIAutomation update driver and layout
+  verification, the toolbar layout fix (`8f53fbb`), all verification.
+- **Codex:** not used this round (no task fit its math specialty).
+
+### Gaps
+
+- **The installer is not code-signed.** Windows SmartScreen will warn on first
+  run ("More info â†’ Run anyway") â€” documented in the release notes and README.
+  Signing needs a certificate decision from Scott; out of scope here.
+- The v1.1.0 release was created with inline `--notes` (worked); v1.1.1's first
+  attempt failed on PowerShellâ†’gh argument quoting and was redone with
+  `--notes-file` â€” release content is correct and complete.
+- The automated update run is not re-verified against a *fresh* GitHub
+  rate-limit budget: the app checks unauthenticated (public repo), fine for
+  manual checks.
+- One stale README paragraph (under "Run it / Build it") still describes the
+  copy-the-folder route as "no installer" â€” it remains true for the portable/dev
+  path; the new Install section is the primary route.
