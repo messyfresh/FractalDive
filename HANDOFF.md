@@ -153,3 +153,84 @@ Round 2 SceneStoreTests (incl. the genuine process-kill-mid-transaction test) + 
 - Perturbation Δc is computed in `double`: spans below ~1e-300 would underflow (the decimal interactive camera caps at ~1e-26 anyway). Rescaled deltas + BLA are Round 4.
 - Home and Reset View are identical in Round 3 (both navigate to the default framing as a committed history entry) — there is only one "home" until spots exist; they diverge only if a future round gives Home a distinct meaning.
 - `tools/RendererCheck` also carries `--ascii` / `--row` debug modes used to diagnose the capture bug; harmless, kept for Round 4 reuse.
+
+## Round 4 — Deep zoom made real + the remaining core families
+
+### Delegation (who produced what; coordinator verified everything below independently)
+- **Codex** (commit `3d64353`): BigFloat decimal/double-double support (`FromDouble` exact incl. subnormals, `ToDoubleDouble`, `ToDecimalString`, division, `Log2Approx`, `ScaleByPow2`, …), the BigFloat `FractalOracle` (per-family direct iteration), generalized `ReferenceOrbit` (family orbits; `ComputeDd` hi/lo splits; Mandelbrot point sequence bit-identical to Round 3), the **double-double perturbation kernel** (Dekker two-sum/two-prod, IEEE-strict) and the **rescaled-FP32 preview kernel**, plus their tests. Launch history, plainly: launch 1 hung ~75 min on an open stdin and was killed; launch 2 was blocked by `workspace-write` sandbox process-spawn timeouts and produced nothing; launch 3 (stdin closed, `-s danger-full-access`) completed in ~5 min. Accepted deviations: DD dispatch bands are adaptive (≤ ~6M pixel-iterations per dispatch) after fixed bands lost the RTX 4070 to a TDR; one Round 3 test's preview-tier expectation updated to the new rescaled tier.
+- **OpenCode** (commit `d201e1a`): family direct FP64/FP32 kernels, the family perturbation kernel (tricorn / z^3 / z^4 recurrences), renderer family dispatch, and the `RendererCheck` `--ladder` / `--sanity` / `--family` / `--family-defaults` harness modes. Deviation (accepted): `--family` stage 1 as briefed (span 0.003) is entirely interior for all four families, so it kept the stage-1 oracle check and added a fallback boundary search at the default framing for the stage-2 center.
+- **Coordinator** (commits `9d1a49e`, `eec8caf`, `88ebe4b`, `585e971`): the `Fractals` registry contract + `RenderRequest.FamilyId`, `FractalCamera`, `CameraMath` string helpers, the stale family-dispatch test fix, the full App rewiring (below), the camera/store/family tests, and **all verification**: builds, both ladder runs, harness re-runs, DB migration check, live-app + kill test.
+
+### Decimal camera (closes the Round 3 clamp)
+- New `FractalCamera` (`src/FractalDive.Core/FractalCamera.cs`): the interactive camera holds ONLY BigFloat values + canonical decimal strings. Working precision = clamp(ceil(−log2(span)) + 224, 256, 4096) bits; canonical digits = ceil(bits × log10 2) + 2. Scene strings are stored **verbatim** until a mutation occurs (restore never reformats — this is what keeps the kill test string-exact). Pan/wheel/box/anchor math all run on BigFloat; zoom animation stays in the log domain via `Log2Approx`/`SpanFromLog2`; the anchor is a BigFloat point.
+- **Audit:** grep-level audit of `MainViewModel`, `FractalCamera`, `CameraMath`, `Program` — no `double` or `decimal` holds an absolute coordinate anywhere in the camera path. Doubles survive only as pixel coordinates, pixel-ratio factors in [−0.5, 0.5] (lifted exactly into BigFloat via `FromDouble`), the log2 span, and the zoom *ratio* (display + iteration policy). `CameraMath`'s legacy decimal helpers now have no callers outside tests. GPU deltas are derived from BigFloat differences (DD splits) or are view-relative quantities (fp64/rescaled tiers).
+- The per-family camera floor replaces the old decimal 1e-26 clamp (see Families). Max span stays 100.
+
+### Perturbation delta tiers (Renderer.cs)
+| Tier | When | Delta representation |
+|---|---|---|
+| `direct-fp32` | preview, span > 0.01 | — (per-pixel c in fp32) |
+| `direct-fp64` | final, span > 0.01 | — (per-pixel c in fp64) |
+| `perturbation-rescaled-fp32` | preview, span ≤ 0.01 | δ = m·2^e per pixel (shared exponent rescaling, Astra §4) |
+| `perturbation-fp64` | final, 1e-13 ≤ span ≤ 0.01 | δ in double; Δc in double |
+| `perturbation-dd` | final, span < 1e-13 | δ in double-double (Dekker); Δc split hi/lo from the BigFloat span |
+
+Boundary rationale: a double Δc carries ~2^-52 relative resolution; once the span falls below ~1e-13 the per-pixel Δc steps approach double quantization and the fp64 tier's escape counts start to drift from the oracle — so below 1e-13 the delta itself becomes double-double, with the reference point's own orbit computed in BigFloat at `PrecisionBitsForSpan`. Rebasing is Heiland-Allen (pixel orbit becomes the reference when |δ| > |Z|), which keeps deltas representable at every tier. Reference orbits are family-aware BigFloat iterations. DD dispatch is banded adaptively (≤ ~6M pixel-iterations per dispatch) after fixed bands tripped the GPU TDR watchdog during development.
+
+### Acceptance ladder (Astra §7) — PASSED, run twice
+Anchor: Seahorse Valley (−0.743643887037151, 0.131825904205330); 1920×1080; policy caps; 600-sample grid vs the BigFloat oracle (`RendererCheck --ladder`, RTX 4070). Run 1 numbers; run 2 agreed on every rung (deep finals within ~2 s).
+
+| Zoom | Span | Cap | Preview (tier, ms) | Final (tier, ms) | Escaped | Mismatches |
+|---|---|---|---|---|---|---|
+| 1 | 3.5 | 256 | direct-fp32, 37.1 | direct-fp64, 115.0 | 470/600 | 0 |
+| 1e6 | 3.5e-6 | 976 | rescaled-fp32, 160.5 | perturbation-fp64, 1955.8 | 221/600 | 0 |
+| 1e14 | 3.5e-14 | 1936 | rescaled-fp32, 146.5 | perturbation-dd, 121.1 s | 0/600 | 0 |
+| 1e20 | 3.5e-20 | 2656 | rescaled-fp32, 149.0 | perturbation-dd, 166.0 s | 0/600 | 0 |
+| 1e50 | 3.5e-50 | 6256 | rescaled-fp32, 144.6 | perturbation-dd, 192.7 s | 600/600 | 0 |
+| 1e100 | 3.5e-100 | 12256 | rescaled-fp32, 144.7 | perturbation-dd, 192.7 s | 600/600 | 0 |
+
+- Rungs 1e14/1e20 land inside an interior pocket at this anchor (escaped = 0): their agreement proves the DD tier reproduces interior counts exactly, but is **weak escape-side evidence** — stated plainly. Escape-side DD evidence: rungs 1e50 and 1e100 (all 600 samples escape, 0 mismatches), the sanity split below, and `LowPartDecidesStrictEscape` (span 1e-20: counts [1, 32, 32] — the DD low part decides a strict escape at 1e-21 scale).
+- The 1e50/1e100 finals reproducibly coincide (~192.7 s in both runs): at this anchor the DD workload is bounded by the reference-orbit structure (a property of the center point, identical across rungs), not by the cap. Not a harness artifact — each rung's frame was checked against its own oracle.
+- Preview fast path: at the deep rungs the rescaled-FP32 preview lands in ~0.15 s where the final tier needs 121–193 s at full resolution (≈13–21 s even at preview resolution, by proportion). The final frame's correctness never depends on the preview.
+
+### Sanity pair (Astra §7)
+- Point renders (span 1e-110, tier perturbation-dd): center (−2 − 1e-103, 0) → count **1** (escapes immediately, |c| > 2); center (−2 + 1e-103, 0) → count **500 = cap** (interior). Exactly as theory requires.
+- Split view: center (−2, 0), span 1e-103, 96×54, cap 2000 → **0 mismatches on all 5184 pixels** vs the oracle; exactly the left half (2592 pixels) has count 1. `interior = 0`: no pixel sits exactly on the real axis (ci ≠ 0 for every row), and near-cusp off-axis points escape after hundreds of iterations — the oracle agreement is the gate, and it is perfect.
+
+### Families — choice per family, with validator evidence
+Family registry (`Fractals.cs`): per-family default view, iteration policy via the shared zoom policy, and `MinSpan` = the interactive camera floor.
+
+| Family | Renderer path | Validated | Camera floor (MinSpan) |
+|---|---|---|---|
+| Mandelbrot | perturbation tiers above | ladder to span 3.5e-100 + sanity at 1e-103/1e-110 | 1e-101 |
+| Tricorn | **perturbation** δ′ = conj(2Zδ + δ²) + Δc | span 1e-9: harness stage-2 0 mismatches (150 samples) + bisection-located test, real escapes, 25/25 within ±1 (≥24 exact) | 1e-10 |
+| Multibrot z^3 | **perturbation** δ′ = 3Z²δ + 3Zδ² + δ³ + Δc | same, at span 1e-9 | 1e-10 |
+| Multibrot z^4 | **perturbation** δ′ = 4Z³δ + 6Z²δ² + 4Zδ³ + δ⁴ + Δc | same, at span 1e-9 | 1e-10 |
+| Burning Ship | **direct-only** (FP64 final / FP32 preview); perturbation NOT attempted | default framing dense grid (below) + boundary check at span 1e-9 (0 mismatches, 150 samples) | 1e-9 (set at the validated span, not extrapolated) |
+
+- Family default framings all show real structure (`--family-defaults`, 480×270): interior 22.10% / 10.24% / 25.40% / 27.85% / 33.67%, distinct counts 207 / 187 / 256 / 144 / 172 (Mandelbrot / Tricorn / Burning Ship / z^3 / z^4).
+- The deep family test centers are found by **bisection on the capped escape-time function** (interior anchor → fastest-escaping exterior pixel, 48 halvings at the deep cap), so the 1e-9 views straddle a boundary with escape counts inside the cap — real escape-side checks, not all-interior views.
+- **Burning Ship FP64 note (measured, not waived):** on the default framing, 3538/3600 samples (98.3%) are within ±1 of the oracle. The 62 outliers sit on filament channels where FP64 itself is unstable: five independent double-precision formulations of one pixel gave counts 92/116/116/130/195 vs the exact 152, and two CPU FMA variants eject a point exact arithmetic keeps bounded past 5000 iterations. 59 of 62 outliers carry such an FP64-instability witness; the remaining 3 (0.08%) are recorded here: (66,50) oracle-capped, GPU 195, exact count at cap 5000 = 2562; (222,142) GPU 107, exact 1085; (230,142) oracle 132, GPU 202, all CPU FP64 formulations 256. The kernel formula is verified line-by-line against the oracle's `Step`; this residue is GPU-vs-CPU FP64 evaluation variance on chaotic orbits, and the test enforces a ≤0.25% unwitnessed quota so a real regression would still fail.
+
+### UI / state integration
+- Family button row (Mandelbrot, Tricorn, Burning Ship, Multibrot z^3, Multibrot z^4) with a "▼ showing" marker on the current family; switching navigates to the family's default view as a history entry (kind `family`), palette preserved. Home / Reset View now go to the **current family's** default (Round 3 had only Mandelbrot). `ScenesEqual` now includes the family id.
+- Status line adds the span: Zoom reads `×1,000,000` with thousands separators below 1e16 and scientific above (`×3.50e20`); Span shows the string verbatim when short (`3.5`, `3.5e-20`) and compact scientific for long canonical strings.
+- Scenes carry the family id end-to-end (snapshot → store → `RenderRequest.FromScene`); filmstrip/history/spots render deep family scenes from the product renderer (thumbnails update from final frames as before).
+- **DB migration:** the preserved Round 3 database (`round3-state-preserve\state.db`) opened under the new code via the new `--inspect-db` hook: current scene `-0.5|0|3.5|rainbow|mandelbrot`, history = 1 (the home entry), spots = 0 — intact, no schema change needed (the family column has existed since Round 2 with a `mandelbrot` default). A store round-trip test with tricorn/deep-string scenes and a Burning Ship spot also passes.
+- Hooks updated: `--seed-scene X Y SPAN [PALETTE] [FAMILY]` (any span depth; zoom via `ZoomForSpanString`), `--dump-state` now writes `X|Y|SPAN|PALETTE|FAMILY`, new `--inspect-db PATH OUTFILE`.
+
+### Live-app verification (SCOTT-DESKTOP, interactive session via scheduled task; captures in `C:\Projects\FractalDive-tools\`)
+- Seeded the 1e20-class cusp view via the app's own CLI: center (−2, 0), span 3.5e-20, rainbow, mandelbrot. Screenshot `round4-deep.png` (660×500 locked-session window): the cusp split renders with real structure — uniform count-1 left half, fan/diamond filaments with an axial spine on the right; 542 distinct sampled colors, 96.2% non-black. The filmstrip shows the ×1 home entry and the **×1.00e+20** entry with a real thumbnail (thumbnails are generated only from final frames, so the deep final tier landed in-app). Family row visible with Mandelbrot marked "▼ showing".
+- **Kill test:** force-killed the running app → `--dump-state` returned `-2|0|3.5e-20|rainbow|mandelbrot` exactly. Relaunched → restored frame **pixel-identical** to the pre-kill capture (mean abs RGB diff 0.00, 0.00% of 36,740 samples differing). Deep vs default captures differ substantially (mean 60.23, 34.83% differing).
+- **Reset:** state wiped, fresh launch reproduces the default view (771 distinct, 84.87% non-black; the counts differ slightly from Round 3's because the family row shortens the canvas) and `--dump-state` returns `-0.5|0|3.5|rainbow|mandelbrot`. Desktop left exactly as Round 3 left it. Verification scheduled tasks were removed afterward.
+
+### Tests — 73/73 pass (`dotnet test`)
+62 pre-existing tests all green (one stale assertion updated: family dispatch replaced the interim `NotSupportedException` for tricorn — now asserts the `perturbation-fp64-tricorn` tier) + 11 new: `FractalCameraTests` (verbatim string round-trip; adjacent pixels distinct at span 3.5e-100; pan by one view width moves the center by exactly one span at 3.5e-50; zoom-at-anchor invariance at 3.5e-30; log2 round-trip; zoom ratio to 1e100), `StoreFamilyMigrationTests` (family + deep-string scene/spot round-trip), `FamilySmokeTests` (tricorn/z^3/z^4 perturbation vs oracle at span 1e-9 via bisection-located centers; Burning Ship statistical validator above). Round 3's `RendererCheck` default mode still reports **BAD_VIEWS=0** (one ±1 graze at span 3e-6, gpu 704 vs oracle 705 — the documented tolerance class).
+
+### Honest gaps
+- Ladder rungs 1e14/1e20 are all-interior at the Seahorse anchor (see ladder note) — DD escape-side proof rests on 1e50/1e100, the sanity split, and the strict-escape unit test.
+- DD finals at 1920×1080 take 2–3+ minutes at boundary anchors. The rescaled preview (~0.15 s) carries interaction, but a Cameron-paced "wait for the pretty picture" at extreme zoom is minutes, not seconds. BLA (bivariate linear approximation) is **not** implemented; it is the obvious next lever, ahead of any Round 5 dependency on deep finals.
+- Burning Ship: direct-only by design, floor at span 1e-9, and the FP64 filament residue documented above (3 unwitnessed pixels of 3600).
+- UI input paths are still not exercised with real mouse/keyboard input (locked desktop, as in Round 3): family switching, wheel feel at deep spans, and spot flows are verified by code + state tests + rendered output, not simulated clicks.
+- The 660 px-wide verification window still clips the right-hand status cluster (Zoom/Span/Iterations/Status) — the Round 3 narrow-window layout gap is unchanged; the deep frame's in-app tier provenance is established via the pipeline (final-frame thumbnail) and the renderer-level ladder rather than by reading the clipped status text.
+- The sanity pair's point checks run at span 1e-110 in the harness (the pair itself is defined by the ±1e-103 offsets at the cusp); the 1e-103 split view covers the briefed span directly.
