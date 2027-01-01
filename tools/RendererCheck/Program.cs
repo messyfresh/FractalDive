@@ -28,6 +28,37 @@ static int Oracle(int x, int y, string cx, string cy, decimal span, int limit, i
     return limit;
 }
 
+static void PrintViewStats(string label, RenderResult res, int capUsed, string paletteId)
+{
+    int n = res.Counts.Length;
+    int interior = 0;
+    var bands = new int[6];
+    var bgra = Palettes.ColorizeToArray(res.Counts, res.Smooth, capUsed, paletteId);
+    int black = 0, nearBlack = 0;
+    var colors = new HashSet<int>();
+    for (int i = 0; i < n; i++)
+    {
+        int c = res.Counts[i];
+        if (c >= capUsed || res.Smooth[i] < 0f) interior++;
+        if (c >= capUsed) bands[5]++;
+        else if (c < 100) bands[0]++;
+        else if (c < 400) bands[1]++;
+        else if (c < 800) bands[2]++;
+        else if (c < 1200) bands[3]++;
+        else bands[4]++;
+        int b = bgra[4 * i], g = bgra[4 * i + 1], r = bgra[4 * i + 2];
+        colors.Add(b | (g << 8) | (r << 16));
+        if (r == 0 && g == 0 && b == 0) black++;
+        if (Math.Max(r, Math.Max(g, b)) <= 16) nearBlack++;
+    }
+    Console.WriteLine(
+        $"STATS {label} tier={res.Stats.Tier} orbit={res.Stats.OrbitLength} " +
+        $"bits={res.Stats.PrecisionBits} renderMs={res.Stats.RenderMs:F1} " +
+        $"interiorFrac={interior / (double)n:F4} blackFrac={black / (double)n:F4} " +
+        $"nearBlackFrac={nearBlack / (double)n:F4} distinctColors={colors.Count} " +
+        $"bands=[{string.Join(",", bands.Select(v => (v / (double)n).ToString("F4")))}]");
+}
+
 var renderer = new ComputeSharpRenderer();
 Console.WriteLine($"DEVICE={renderer.DeviceName} FP64={renderer.HasDoublePrecision}");
 
@@ -318,6 +349,169 @@ if (args is ["--family-defaults"])
             $"escapedPct={escapedPct:F2}");
     }
     Console.WriteLine("DEFAULTS-DONE");
+    return 0;
+}
+
+if (args is ["--offset", var ocx, var ocy, var ospan, var odx, var ody])
+{
+    // Print the center reached by offsetting a view by (dx, dy) spans (BigFloat).
+    const int obits = 512;
+    var bcx = BigFloat.Parse(ocx, obits);
+    var bcy = BigFloat.Parse(ocy, obits);
+    var bsp = BigFloat.Parse(ospan, obits);
+    int dx = int.Parse(odx, CultureInfo.InvariantCulture);
+    int dy = int.Parse(ody, CultureInfo.InvariantCulture);
+    var nx = bcx + bsp * BigFloat.FromInt(dx, obits);
+    var ny = bcy + bsp * BigFloat.FromInt(dy, obits);
+    Console.WriteLine($"CENTERX={nx.ToDecimalString(120)}");
+    Console.WriteLine($"CENTERY={ny.ToDecimalString(120)}");
+    return 0;
+}
+
+if (args is ["--viewstats", var vcx, var vcy, var vspan, var vpal, var vwS, var vhS, var vstepS])
+{
+    // Round 9 diagnosis mode: full-frame palette stats for the product
+    // renderer's Final and (app-shaped) Preview of one exact view, plus
+    // BigFloat-oracle sample grids compared against both.
+    int vw = int.Parse(vwS, CultureInfo.InvariantCulture);
+    int vh = int.Parse(vhS, CultureInfo.InvariantCulture);
+    int vstep = int.Parse(vstepS, CultureInfo.InvariantCulture);
+    double zoom = 3.5 / double.Parse(vspan, CultureInfo.InvariantCulture);
+    int cap = IterationPolicy.CapForZoom(zoom);
+    Console.WriteLine($"VIEW span={vspan} zoom={zoom:G6} cap={cap} size={vw}x{vh} palette={vpal}");
+
+    var swF = System.Diagnostics.Stopwatch.StartNew();
+    var fin = await renderer.RenderAsync(new RenderRequest(
+        vcx, vcy, vspan, vw, vh, cap, RenderQuality.Final));
+    swF.Stop();
+    int pw = Math.Max(160, vw / 3), ph = Math.Max(90, vh / 3);
+    int pcap = Math.Min(cap, 400);
+    var swP = System.Diagnostics.Stopwatch.StartNew();
+    var prev = await renderer.RenderAsync(new RenderRequest(
+        vcx, vcy, vspan, pw, ph, pcap, RenderQuality.Preview));
+    swP.Stop();
+    PrintViewStats("FINAL", fin, cap, vpal);
+    PrintViewStats("PREVIEW", prev, pcap, vpal);
+    Console.WriteLine(
+        $"TIMING finalWallMs={swF.Elapsed.TotalMilliseconds:F0} " +
+        $"previewWallMs={swP.Elapsed.TotalMilliseconds:F0} previewSize={pw}x{ph} previewCap={pcap}");
+
+    int bits = ReferenceOrbit.PrecisionBitsForSpan(vspan, vw) + 128;
+    int centerCount = FractalOracle.EscapeCount("mandelbrot",
+        BigFloat.Parse(vcx, bits), BigFloat.Parse(vcy, bits), cap);
+    Console.WriteLine($"CENTER oracleCount={centerCount} (cap {cap}; == cap means interior)");
+    {
+        // The renderer's own reference orbit (its precision, its bailout):
+        // how long is it, and how far out is its last point?
+        int rbits = ReferenceOrbit.PrecisionBitsForSpan(vspan, vw);
+        double[] rOrbit = ReferenceOrbit.Compute(vcx, vcy, cap, rbits, out int rPoints);
+        double lzRe = rOrbit[2 * (rPoints - 1)], lzIm = rOrbit[2 * (rPoints - 1) + 1];
+        double absLast = Math.Sqrt(lzRe * lzRe + lzIm * lzIm);
+        Console.WriteLine(
+            $"REF points={rPoints} last={rPoints - 1} absZLast={absLast:G6} bits={rbits}");
+    }
+
+    // Oracle grid vs the Final frame.
+    var samples = new List<(int X, int Y)>();
+    for (int y = vstep / 2; y < vh; y += vstep)
+    for (int x = vstep / 2; x < vw; x += vstep)
+        samples.Add((x, y));
+    var oCounts = new int[samples.Count];
+    var swO = System.Diagnostics.Stopwatch.StartNew();
+    Parallel.For(0, samples.Count, idx =>
+    {
+        var (x, y) = samples[idx];
+        oCounts[idx] = FractalOracle.EscapeCountForPixel(
+            "mandelbrot", vcx, vcy, vspan, x, y, vw, vh, cap, bits);
+    });
+    swO.Stop();
+    int oInt = 0, oIntAtPcap = 0, exact = 0, off1 = 0, offMore = 0,
+        gpuFalseInterior = 0, gpuFalseEscape = 0, maxDelta = 0;
+    int refLast = fin.Stats.OrbitLength - 1;
+    int fiAboveRef = 0, fiAtOrBelowRef = 0, fiMinOc = int.MaxValue, fiMaxOc = int.MinValue;
+    var oBands = new int[6];
+    for (int idx = 0; idx < samples.Count; idx++)
+    {
+        var (x, y) = samples[idx];
+        int oc = oCounts[idx];
+        int gi = y * vw + x;
+        int gc = fin.Counts[gi];
+        bool oInterior = oc >= cap;
+        bool gInterior = gc >= cap || fin.Smooth[gi] < 0f;
+        if (oInterior) oInt++;
+        if (oc > pcap) oIntAtPcap++;
+        if (oc >= cap) oBands[5]++;
+        else if (oc < 100) oBands[0]++;
+        else if (oc < 400) oBands[1]++;
+        else if (oc < 800) oBands[2]++;
+        else if (oc < 1200) oBands[3]++;
+        else oBands[4]++;
+        if (gInterior && !oInterior)
+        {
+            gpuFalseInterior++;
+            if (oc > refLast) fiAboveRef++; else fiAtOrBelowRef++;
+            if (oc < fiMinOc) fiMinOc = oc;
+            if (oc > fiMaxOc) fiMaxOc = oc;
+        }
+        else if (!gInterior && oInterior) gpuFalseEscape++;
+        else if (!gInterior && !oInterior)
+        {
+            int d = Math.Abs(gc - oc);
+            if (d == 0) exact++;
+            else if (d == 1) off1++;
+            else { offMore++; if (d > maxDelta) maxDelta = d; }
+        }
+    }
+    Console.WriteLine(
+        $"ORACLE-FINAL samples={samples.Count} bits={bits} ms={swO.Elapsed.TotalMilliseconds:F0} " +
+        $"interiorFrac={oInt / (double)samples.Count:F4} interiorAt{pcap}Frac={oIntAtPcap / (double)samples.Count:F4} " +
+        $"bands=[{string.Join(",", oBands.Select(v => (v / (double)samples.Count).ToString("F4")))}] " +
+        $"exact={exact} offBy1={off1} offByMore={offMore} maxDelta={maxDelta} " +
+        $"gpuFalseInterior={gpuFalseInterior} gpuFalseEscape={gpuFalseEscape} " +
+        $"falseInteriorOracleCountRange=[{(gpuFalseInterior > 0 ? fiMinOc.ToString() : "-")},{(gpuFalseInterior > 0 ? fiMaxOc.ToString() : "-")}] " +
+        $"falseInteriorAboveRefLast={fiAboveRef} falseInteriorAtOrBelowRefLast={fiAtOrBelowRef} refLast={refLast}");
+
+    // Oracle grid vs the Preview frame (preview-resolution pixel centers).
+    const int pstep = 8;
+    int pbits = ReferenceOrbit.PrecisionBitsForSpan(vspan, pw) + 128;
+    var pSamples = new List<(int X, int Y)>();
+    for (int y = pstep / 2; y < ph; y += pstep)
+    for (int x = pstep / 2; x < pw; x += pstep)
+        pSamples.Add((x, y));
+    var poCounts = new int[pSamples.Count];
+    Parallel.For(0, pSamples.Count, idx =>
+    {
+        var (x, y) = pSamples[idx];
+        poCounts[idx] = FractalOracle.EscapeCountForPixel(
+            "mandelbrot", vcx, vcy, vspan, x, y, pw, ph, cap, pbits);
+    });
+    int poInt = 0, pExact = 0, pOff1 = 0, pOffMore = 0,
+        gpuFalseBlack = 0, gpuFalseColor = 0, pMaxDelta = 0;
+    for (int idx = 0; idx < pSamples.Count; idx++)
+    {
+        var (x, y) = pSamples[idx];
+        int oc = poCounts[idx];
+        int gi = y * pw + x;
+        int gc = prev.Counts[gi];
+        bool oInterior = oc > pcap;
+        bool gInterior = gc >= pcap || prev.Smooth[gi] < 0f;
+        if (oInterior) poInt++;
+        if (gInterior && !oInterior) gpuFalseBlack++;
+        else if (!gInterior && oInterior) gpuFalseColor++;
+        else if (!gInterior && !oInterior)
+        {
+            int d = Math.Abs(gc - oc);
+            if (d == 0) pExact++;
+            else if (d == 1) pOff1++;
+            else { pOffMore++; if (d > pMaxDelta) pMaxDelta = d; }
+        }
+    }
+    Console.WriteLine(
+        $"ORACLE-PREVIEW samples={pSamples.Count} bits={pbits} " +
+        $"oracleInteriorAt{pcap}Frac={poInt / (double)pSamples.Count:F4} " +
+        $"exact={pExact} offBy1={pOff1} offByMore={pOffMore} maxDelta={pMaxDelta} " +
+        $"gpuFalseBlack={gpuFalseBlack} gpuFalseColor={gpuFalseColor}");
+    Console.WriteLine("VIEWSTATS-DONE");
     return 0;
 }
 
