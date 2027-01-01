@@ -7,7 +7,7 @@ Running log of the build, round by round. Each entry records what was done, the 
 - **Name:** FractalDive. Repo: `messyfresh/FractalDive` (public).
 - **Platform:** Native Windows x64 app. C# / .NET 10, Avalonia UI. No web version, no wrapper.
 - **License (our code):** MIT, Copyright 2027 Carlton Scott Nix. (Scott's decision, Jan 1, 2027.)
-- **Engine:** Not yet committed. FractalShark 0.546 (GPLv3, upstream C++/CUDA) is benchmarked first as evidence; **no FractalShark code or binaries may enter this repo** unless a later engine gate explicitly accepts the GPL consequences. Custom-engine candidates: ComputeSharp vs. hand-written HLSL via Vortice/D3D12, decided by a Round 2 bake-off.
+- **Engine:** SETTLED at Gate G1 (Round 2, ratified by Scout — see the Round 2 entry): interactive engine = ComputeSharp, presentation = staged copy (readback → WriteableBitmap), export engine = the same custom renderer, FractalShark NOT integrated. **No FractalShark code or binaries may enter this repo**; any future integration is REQUIRES SCOTT — GPLv3 decision.
 - **Equation Lab:** In the first release, but built in Round 6, after the core explore → movie workflow. Separate mode, separate camera/history, depth-capped, last-good view retained on failure.
 - **Video:** Offline frame-by-frame rendering only in v1 (no live capture). 1080p30 H.264 MP4 default; FFmpeg + NVENC first, libx264 fallback.
 - **Never-lose-your-place is v1, not polish:** continuous autosave (SQLite, coordinates as exact decimal TEXT), restore on launch, history filmstrip, undo/redo, Back/Forward mouse buttons mapped to Undo/Redo inside the app.
@@ -92,3 +92,64 @@ Running log of the build, round by round. Each entry records what was done, the 
 - **Interactive engine: ComputeSharp.** Correctness gate passed by both; latency is a tie (0.09% << the pre-registered 25% band); tie-break on integration/maintainability goes to ComputeSharp (C#-native; Task D's presentation is a staged copy either way, so Vortice's low-level control buys nothing).
 - **Presentation: staged copy (readback â†’ WriteableBitmap) for v1**; D3D11 shared-texture interop documented as available if ever needed.
 - **Export engine: the same custom renderer.** FractalShark is NOT integrated; any future integration is **REQUIRES SCOTT â€” GPLv3 decision**.
+
+## Round 3 — Core explorer (product renderer + state layer + full UI)
+
+**Date:** Jan 1, 2027 (overnight session)
+**Machine:** SCOTT-DESKTOP (RTX 4070, driver 621.47)
+**Status:** Gate PASS — build 0 warnings / 0 errors, **tests 38/38**, live-app screenshot + kill test verified (below). Pre-Round-3 state was committed as `5040148` (Core + retarget); this entry's commit follows.
+
+### Platform / package changes
+- All projects retargeted `net10.0` → **`net10.0-windows10.0.19041.0`** (ComputeSharp 3.2.0 requirement): Core, App, Tests, SceneStoreCrashWriter, plus new `tools/RendererCheck`. Solution builds clean.
+- **Microsoft.Data.Sqlite re-pinned 11.0.1 → 10.0.16** (the Round 2 note asked for a re-check): a patched 10.0.x exists — 10.0.16 pulls SQLitePCLRaw 2.1.14, clearing advisory GHSA-2m69-gcr7-jv3q that hit 2.1.11. Restore verified with no NU1903.
+
+### Renderer (`src/FractalDive.Core/Renderer.cs`, ComputeSharp)
+- Narrow async interface: `IFractalRenderer.RenderAsync(RenderRequest, CancellationToken) → RenderResult` (BGRA pixels + stats: tier, iteration cap, render ms).
+- **Tiers by span:** span > 0.01 Final → DirectFp64; span > 0.01 Preview → DirectFp32; span ≤ 0.01 → PerturbationFp64 (Round 2 spike kernel promoted to product: BigFloat reference orbit at span-derived precision — `ceil(log2(1/pitch)) + 80` bits clamped [160, 4096] — Heiland-Allen rebasing, reference-exhaustion treated as interior). FP64 dispatches banded at 128 rows with cancellation checks between bands. A no-FP64 device falls back to an FP32 tier (tier string records it).
+- **Progressive refinement in the app:** every view change renders a fast preview first (⅓ resolution, cap ≤ 400), then the final frame; a generation counter + CancellationTokenSource discards stale frames. The ~3.1 s worst-case all-interior FP64 frame from the spikes never blocks interaction.
+- **Palettes (5):** Rainbow (36-step cycle), Ocean (24), Fire (24), Black & White (16), High Contrast (2 hard bands). Smooth (continuous) iteration coloring. Palette switches recolor from the cached iteration buffer instantly — no re-render (verified by test: recolor is deterministic and render-free).
+- **Iteration policy (automatic, shown in the UI status):** `cap = clamp(256 + 120·log10(zoom), 256, 20000)` where zoom = 3.5/span (1696 at 1e12 zoom).
+- Supporting math in Core: `BigFloat.cs` (arbitrary-precision binary float), `ReferenceOrbit.cs`, `CameraMath.cs` (decimal camera; `FrameTransform` maps render pixels → screen with sub-1e-6 px error), dependency-free `PngWriter.cs` (thumbnails).
+
+### ⚠️ ComputeSharp 3.2.0 capture bug — found and fixed (read before touching the kernels)
+The first product-renderer ladder run showed perturbation perfect but direct-FP64 garbage (440/600 mismatches at the default view, 600/600 at span 0.03; the image rendered centered on (0,0) — the center captures arrived as 0). A minimal probe (kept at `C:\Projects\FractalDive-tools\probe`, outside the repo) proved the mechanism: **a shader whose ONLY buffer field precedes its scalar captures gets its `double` captures zeroed** (ints fine; `float` captures unaffected; adding any second buffer field fixes it). Fix applied in `Renderer.cs`: `DirectFp64Kernel` takes a dummy `ReadOnlyBuffer<double>` as its FIRST field plus a token `fix * 0.0` read, with a warning comment. **Do not remove it without re-running RendererCheck's direct views.** Regression tests cover both direct views.
+
+### Correctness re-check vs the Round 2 ladder (product renderer, `tools/RendererCheck`, 1920×1080, cap 1500, 600-sample grid, System.Decimal oracle)
+| View | Tier | Escaped | Mismatches | Time |
+|---|---|---|---|---|
+| span 3.5 (default) | direct-fp64 | — | **0** | 121 ms |
+| span 0.03 | direct-fp64 | — | **0** | 472 ms |
+| span 3e-3 | perturbation-fp64 | 600 | **0** | 423 ms |
+| span 3e-6 | perturbation-fp64 | 214 | **1** — pixel (416,135): 704 vs oracle 705, the same escape-threshold graze as the Round 2 spikes | ~2.9 s |
+| span 3e-9 | perturbation-fp64 | 591 | **0** | ~2.7 s |
+| span 3e-12 (1e12 headline) | perturbation-fp64 | 0 (all interior) | **0** | ~3.16 s |
+
+**BAD_VIEWS=0** — the product renderer is at parity with the spikes; it is not less correct anywhere.
+
+### State layer (`SceneStore` product extensions; Round 2 API preserved)
+- DB at `%LocalAppData%\FractalDive\state.db` (WAL, synchronous=FULL, coordinates as decimal TEXT). Portable backup at `%USERPROFILE%\Documents\FractalDive\state-backup.db` via `VACUUM INTO` (on clean exit + every 5 min).
+- **History:** `history_entries` + `history_state` — commit (truncates redo tail), amend-current (palette changes), per-entry 192 px PNG thumbnails, Undo/Redo/JumpTo, prune-to-200 that never deletes the current entry. **Spots:** named, with thumbnails, never pruned. **Preferences** (wheel speed etc.) live outside undo history. Session checkpoints every 300 ms during gestures (session pointer only; the history entry commits at gesture end).
+- The interactive camera is `decimal`: zooming clamps at span ≈ 1e-26 (zoom ≈ 3.5e26). Storage round-trips 1e100-class strings exactly (Round 2), and the renderer is proven to 3e-12 — the deeper interactive camera is Round 4 work, not a Round 3 defect.
+
+### UI (Avalonia, MVVM — `src/FractalDive.App`)
+- Full-window canvas (WriteableBitmap staged copy, per G1). Drag to pan; wheel = cursor-centered zoom, log-domain animated, anchor point fixed under the cursor, pending zoom bounded (24 doublings), driven by the **Wheel Speed slider** (Slow ↔ Fast, factor exp-lerped 1.2×–4.0× per notch, persisted as a preference). Double-click zooms in at cursor, right-click zooms out at cursor.
+- All controls visible, large, word-labeled: Zoom In, Zoom Out, Stop (also Spacebar), Undo, Redo, **Reset View (normal one-click; pushes a history entry, so it is reversible — Scott's decision)**, Home, Save Spot, My Spots, palette swatch row, Wheel Speed slider, status line (zoom, iteration cap, tier, render state). **No "Make Movie" button** (Round 5).
+- XButton1/XButton2 → Undo/Redo; Esc closes panels; arrow keys pan; +/− zoom. My Spots gallery (click = go there as a history entry; delete is the app's only confirmation). Filmstrip along the bottom with the current entry highlighted. On launch the app restores the exact last scene.
+- Headless verification hooks in `Program.cs` (used by the kill test; harmless in normal use): `--seed-scene X Y SPAN [PALETTE]`, `--dump-state PATH`, `--backup-now`.
+
+### Live-app verification (SCOTT-DESKTOP, interactive session via scheduled task; PrintWindow captures in `C:\Projects\FractalDive-tools\`)
+- **Default view** (`round3-app.png`): app launched fresh, Mandelbrot rendered correctly (center (−0.5, 0), span 3.5 — the capture-bug fix is visible in the framing), all controls present, Undo/Redo correctly disabled, filmstrip shows the ×1 home entry with a real thumbnail. Pixel stats: 660×500 window, 719 distinct sampled colors, 82.69% non-black.
+- **Kill test:** (1) force-killed the running app → `--dump-state` returned `-0.5|0|3.5|rainbow` exactly (state intact after unclean kill). (2) Seeded a deep scene via the app's own CLI: center (−0.743643887037151, 0.131825904205330), span 0.000003, palette ocean → dump returned the seeded strings exactly. (3) Relaunched: app restored the deep Seahorse-Valley view in Ocean colors (screenshot `round3-killtest.png`; filmstrip ×1.17e6 entry current). (4) Force-killed again → dump STILL returned the seeded strings exactly. (5) Relaunched again (`round3-killtest2.png`): fractal-canvas pixels vs the previous capture — mean abs RGB diff 0.68/765, 0.43% of pixels differing (fringe-level); vs the default view 33.3% differing. The restored scene is the same scene, rendered the same way. Honest note: navigation was driven via the store/CLI hook, not UI clicks (no interactive input automation overnight).
+- **Clean-exit backup:** verified with temporary instrumentation (since removed): graceful window close → `OnWindowClosed` → SaveScene ok → backup written (`state-backup.db`, 40,960 bytes) → prune ok. `BackupTo` also proven standalone via `--backup-now`. (An earlier close attempt showed no backup; that sequence had first issued a cross-session `Stop-Process` which terminated the process, so the close handler never ran — not a backup defect.)
+- **Fresh-state reset:** test entries were wiped after verification; a fresh launch reproduces the default view with identical stats (719 distinct / 82.69%) and a clean home-only history.
+
+### Tests — 38/38 pass (`dotnet test`)
+Round 2 SceneStoreTests (incl. the genuine process-kill-mid-transaction test) + StateLayerTests (history push/undo/redo/truncate/jump/amend; **reset-is-reversible with string-equal coordinates**; spot save/load round-trip incl. surviving history prune; wheel-speed preference persists across restart and ignores undo; backup round-trip; prune never deletes current; thumbnails) + MathTests (BigFloat vs decimal/double; reference orbit vs decimal iteration <1e-12 for 40 points; precision growth; FrameTransform mapping property; iteration-policy values) + PalettePngTests (interior color; palette-switch recolor determinism; PNG structure + pixel round-trip) + RendererTests (deep perturbation oracle match at 3e-9; direct-FP64 oracle matches at default view AND span 0.03 — the capture-bug regressions; FP32-preview vs FP64-final consistency: ≥95% of samples exact, ≥99% within ±4).
+
+### Honest gaps
+- **UI input paths were not exercised with real mouse/keyboard input** (locked desktop, no input automation overnight): drag-pan, wheel feel, button clicks, spot save/delete flows, and XButton mapping are covered by code + state tests and the live render/restore path, but not by simulated clicks. First hands-on pass should check them.
+- The verification window opened at 660×500 in the locked session (the app requests 1280×800); at that narrow width the right-hand status cluster (Zoom / Iterations / Status text, "Fast" label) is clipped by the toolbar layout. Needs a look at real desktop sizes; the fixed-dock toolbar can overflow when narrow.
+- FP32/rescaled **preview** path per Astra §4 is not a separate kernel yet: preview = same tier at ⅓ resolution and reduced cap. One FP32-vs-FP64 boundary sample differed by 15 iterations (chaotic graze; documented in the test) — a shade difference on a single boundary pixel, not a correctness failure.
+- Perturbation Δc is computed in `double`: spans below ~1e-300 would underflow (the decimal interactive camera caps at ~1e-26 anyway). Rescaled deltas + BLA are Round 4.
+- Home and Reset View are identical in Round 3 (both navigate to the default framing as a committed history entry) — there is only one "home" until spots exist; they diverge only if a future round gives Home a distinct meaning.
+- `tools/RendererCheck` also carries `--ascii` / `--row` debug modes used to diagnose the capture bug; harmless, kept for Round 4 reuse.

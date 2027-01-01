@@ -3,20 +3,165 @@
         xmlns:vm="using:FractalDive.App.ViewModels"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-        mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
+        mc:Ignorable="d" d:DesignWidth="1280" d:DesignHeight="800"
         x:Class="FractalDive.App.Views.MainWindow"
         x:DataType="vm:MainViewModel"
         Icon="/Assets/avalonia-logo.ico"
-        Title="FractalDive.App">
+        Title="FractalDive"
+        Width="1280" Height="800">
 
     <Design.DataContext>
-        <!-- This only sets the DataContext for the previewer in an IDE,
-             to set the actual DataContext for runtime, set the DataContext property in code (look at App.axaml.cs) -->
         <vm:MainViewModel />
     </Design.DataContext>
 
-    <TextBox Text="{Binding Greeting}"
-             HorizontalAlignment="Center"
-             VerticalAlignment="Center" />
+    <Window.Styles>
+        <Style Selector="Button.big">
+            <Setter Property="MinHeight" Value="42" />
+            <Setter Property="FontSize" Value="15" />
+            <Setter Property="Padding" Value="14,6" />
+            <Setter Property="Margin" Value="3" />
+        </Style>
+    </Window.Styles>
 
+    <Grid RowDefinitions="Auto,Auto,*,Auto">
+
+        <!-- Main controls: every action is a big, word-labeled button. -->
+        <WrapPanel Grid.Row="0" Margin="6,6,6,0">
+            <Button Classes="big" Content="Zoom In" Command="{Binding ZoomInCommand}" />
+            <Button Classes="big" Content="Zoom Out" Command="{Binding ZoomOutCommand}" />
+            <Button Classes="big" Content="Stop" Command="{Binding StopCommand}" />
+            <Button Classes="big" Content="Undo" Command="{Binding UndoCommand}" IsEnabled="{Binding CanUndo}" />
+            <Button Classes="big" Content="Redo" Command="{Binding RedoCommand}" IsEnabled="{Binding CanRedo}" />
+            <Button Classes="big" Content="Reset View" Command="{Binding ResetViewCommand}" />
+            <Button Classes="big" Content="Home" Command="{Binding HomeCommand}" />
+            <Button Classes="big" Content="Save Spot" Command="{Binding SaveSpotCommand}" />
+            <Button Classes="big" Content="My Spots" Command="{Binding ToggleSpotsCommand}" />
+        </WrapPanel>
+
+        <!-- Palettes, wheel speed, status. -->
+        <DockPanel Grid.Row="1" Margin="6,2,6,6" LastChildFill="False">
+            <ItemsControl DockPanel.Dock="Left" ItemsSource="{Binding PaletteList}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Orientation="Horizontal" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:PaletteItem">
+                        <Button Command="{Binding SelectCommand}" Margin="3" Padding="6,3">
+                            <StackPanel>
+                                <Rectangle Fill="{Binding Swatch}" Width="52" Height="18" />
+                                <TextBlock Text="{Binding Name}" FontSize="12"
+                                           HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal"
+                        VerticalAlignment="Center" Margin="18,0,0,0">
+                <TextBlock Text="Wheel Speed" FontSize="14" VerticalAlignment="Center" />
+                <TextBlock Text="Slow" FontSize="12" VerticalAlignment="Center" Margin="8,0,4,0" />
+                <Slider Minimum="0" Maximum="100" Value="{Binding WheelSpeedPercent}"
+                        Width="170" VerticalAlignment="Center" />
+                <TextBlock Text="Fast" FontSize="12" VerticalAlignment="Center" Margin="4,0,0,0" />
+            </StackPanel>
+
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
+                        VerticalAlignment="Center" Spacing="14">
+                <TextBlock Text="{Binding ZoomText}" FontSize="14" />
+                <TextBlock Text="{Binding IterationsText}" FontSize="14" />
+                <TextBlock Text="{Binding StatusText}" FontSize="14" />
+            </StackPanel>
+        </DockPanel>
+
+        <!-- Fractal canvas + overlays. -->
+        <Grid Grid.Row="2" x:Name="CanvasHost" Background="Black" Focusable="True">
+            <Image x:Name="FractalImage" Stretch="Fill"
+                   Source="{Binding CurrentBitmap}"
+                   RenderTransformOrigin="0,0" />
+
+            <!-- My Spots panel -->
+            <Border IsVisible="{Binding IsSpotsOpen}"
+                    HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                    Width="250" Background="#E6222226" Padding="8">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="My Spots" FontSize="18" Margin="2,2,2,8" />
+                    <ScrollViewer>
+                        <ItemsControl ItemsSource="{Binding Spots}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:ThumbItem">
+                                    <Border BorderBrush="Gray" BorderThickness="1" Margin="0,0,0,8" Padding="4">
+                                        <StackPanel>
+                                            <Image Source="{Binding Thumbnail}" Height="104" Stretch="Fill" />
+                                            <TextBlock Text="{Binding Title}" FontSize="14" Margin="2,4,2,4" />
+                                            <StackPanel Orientation="Horizontal">
+                                                <Button Content="Go" Command="{Binding PrimaryCommand}" Margin="0,0,6,0" />
+                                                <Button Content="Delete" Command="{Binding DeleteCommand}" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+
+            <!-- Save Spot name prompt -->
+            <Border IsVisible="{Binding IsSaveSpotOpen}"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Background="#F2222226" Padding="18" CornerRadius="8">
+                <StackPanel Spacing="10" Width="280">
+                    <TextBlock Text="Name this spot:" FontSize="16" />
+                    <TextBox Text="{Binding SaveSpotName}" FontSize="16" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                        <Button Classes="big" Content="Save" Command="{Binding ConfirmSaveSpotCommand}" />
+                        <Button Classes="big" Content="Cancel" Command="{Binding CancelSaveSpotCommand}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Delete confirmation (the only one in the app) -->
+            <Border IsVisible="{Binding IsDeleteConfirmOpen}"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Background="#F2222226" Padding="18" CornerRadius="8">
+                <StackPanel Spacing="10" Width="300">
+                    <TextBlock Text="Delete this saved spot? This cannot be undone."
+                               FontSize="16" TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                        <Button Classes="big" Content="Delete" Command="{Binding ConfirmDeleteSpotCommand}" />
+                        <Button Classes="big" Content="Keep" Command="{Binding CancelDeleteSpotCommand}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- Recent places filmstrip -->
+        <Border Grid.Row="3" Background="#FF1A1A1E" Padding="4">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                <ItemsControl ItemsSource="{Binding Filmstrip}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:ThumbItem">
+                            <Button Command="{Binding PrimaryCommand}" Margin="3" Padding="2">
+                                <StackPanel>
+                                    <Border BorderBrush="{Binding FrameBrush}" BorderThickness="3">
+                                        <Image Source="{Binding Thumbnail}" Width="112" Height="63" Stretch="Fill" />
+                                    </Border>
+                                    <TextBlock Text="{Binding Title}" FontSize="11"
+                                               HorizontalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+        </Border>
+    </Grid>
 </Window>
