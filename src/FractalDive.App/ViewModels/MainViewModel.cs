@@ -351,10 +351,16 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 if (w > 640 || h > 360)
                 {
                     int pw = Math.Max(160, w / 3), ph = Math.Max(90, h / 3);
-                    int pcap = Math.Min(cap, 400);
-                    var preview = await Renderer.RenderAsync(
-                        RenderRequest.FromScene(scene, pw, ph, pcap, RenderQuality.Preview), cts.Token);
-                    var pbgra = Palettes.ColorizeToArray(preview.Counts, preview.Smooth, pcap, palette);
+                    // Round 10 (smart previews, docs/diagnosis/round9-deep-black.md):
+                    // the preview cap scales with the final cap and auto-deepens
+                    // when the preview comes back saturated, replacing the flat
+                    // 400 cap that painted slow-escape halos pure black. Only the
+                    // terminal preview is presented; the Round 8 transform keeps
+                    // the previous frame up while it renders.
+                    var smart = await SmartPreview.RenderAsync(Renderer,
+                        RenderRequest.FromScene(scene, pw, ph, cap, RenderQuality.Preview), cap, cts.Token);
+                    var preview = smart.Result;
+                    var pbgra = Palettes.ColorizeToArray(preview.Counts, preview.Smooth, smart.CapUsed, palette);
                     Dispatcher.UIThread.Post(() => ApplyFrame(gen, preview, pbgra, scene, isFinal: false));
                 }
                 if (!previewOnly)

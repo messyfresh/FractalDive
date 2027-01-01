@@ -294,10 +294,14 @@ public partial class LabViewModel : ViewModelBase, IDisposable
                 if (w > 640 || h > 360)
                 {
                     int pw = Math.Max(160, w / 3), ph = Math.Max(90, h / 3);
-                    int pcap = Math.Min(cap, 400);
-                    var preview = await Renderer.RenderAsync(
-                        new LabRenderRequest(program, cx, cy, span, pw, ph, pcap), cts.Token);
-                    var pbgra = Palettes.ColorizeToArray(preview.Counts, preview.Smooth, pcap, palette);
+                    // Round 10: same smart-preview policy as the main explorer
+                    // (the Lab had the identical flat-400 preview cap).
+                    var smart = await SmartPreview.RenderAsync(
+                        (c, token) => Renderer.RenderAsync(
+                            new LabRenderRequest(program, cx, cy, span, pw, ph, c), token),
+                        cap, cts.Token);
+                    var preview = smart.Result;
+                    var pbgra = Palettes.ColorizeToArray(preview.Counts, preview.Smooth, smart.CapUsed, palette);
                     Dispatcher.UIThread.Post(() => ApplyFrame(gen, preview, pbgra, (cx, cy, span), isFinal: false));
                 }
                 if (!previewOnly)
