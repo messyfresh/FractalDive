@@ -71,3 +71,10 @@ Running log of the build, round by round. Each entry records what was done, the 
 - Two bugs were found and fixed during the spike: SQLite rejects `INSERTâ€¦SELECTâ€¦ON CONFLICT` without a WHERE clause (writer now does a two-step id lookup + parameterized upsert), and the first crash test deadlocked on a synchronous stderr read of the still-running child (now event-based capture).
 - Package note: Microsoft.Data.Sqlite is pinned at **11.0.1** on a net10.0 target. The 10.0.x line (10.0.0â€“10.0.2) transitively pulls SQLitePCLRaw.lib.e_sqlite3 2.1.11, which carries high-severity advisory GHSA-2m69-gcr7-jv3q (NU1903); 11.0.1 clears it and builds/tests clean. Round 3 should re-check for a patched 10.0.x and re-pin if one appears.
 - Gate: **PASS** â€” all Task B tests green, `dotnet build` 0 errors.
+
+### Task D â€” Avalonia presentation spike
+
+- Spike: `spikes/PresentationSpike` (Avalonia 12.2.2, throwaway, separate from the main solution). Full write-up: `docs/benchmarks/avalonia-presentation.md`.
+- **GPU interop is SUPPORTED on this machine**: `TryGetCompositionGpuInterop()` returned a live instance (DeviceLuid 0x185C4, IsLost=False). But it is **D3D11-flavoured**: D3D11 shared-handle textures import with KeyedMutex sync; Vulkan/D3D12 handle types report no synchronization support. A D3D12 renderer would need one extra GPU-side copy into a D3D11 shared texture to use it.
+- **Fallback (staged copy) measured**: WriteableBitmap 1920Ã—1080 fill (lock + copy of an 8.29 MB frame) median **0.12 ms** over 30 frames â€” CPU cost negligible. GPU readback cost is inside the Task C frame times.
+- **Round 3 presentation plan: staged copy (readback â†’ WriteableBitmap) for v1**; D3D11 shared-texture interop kept as a known-available optimization.
