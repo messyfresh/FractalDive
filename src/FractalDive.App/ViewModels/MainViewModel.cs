@@ -152,7 +152,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         _designMode = Design.IsDesignMode;
         UpdateStatusText = _updateService.IsInstalled
-            ? "Updates: not checked yet."
+            ? "Updates: not checked yet. Happy diving!"
             : "Updates: install FractalDive to get updates.";
         foreach (var def in Palettes.All)
             PaletteList.Add(new PaletteItem(def, SelectPalette));
