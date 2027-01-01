@@ -480,3 +480,6 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# Round 7 published output (distributable zip lives outside the repo)
+dist/
