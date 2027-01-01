@@ -10,6 +10,19 @@ namespace FractalDive.Core;
 /// </summary>
 public static class FfmpegLocator
 {
+    public static string MissingFfmpegMessage { get; } =
+        "Making movies requires a free program called FFmpeg. " + MissingToolHelp("ffmpeg.exe");
+
+    public static string MissingFfprobeMessage { get; } =
+        "FractalDive needs ffprobe to check the finished movie. It comes with FFmpeg. " +
+        MissingToolHelp("ffprobe.exe");
+
+    private static string MissingToolHelp(string fileName) =>
+        $@"FractalDive looked for {fileName} next to the app, in C:\FFMPEG\bin, and on the system PATH but couldn't find it. " +
+        "Install FFmpeg (for example, the free full build from gyan.dev). " +
+        $@"Put {fileName} in C:\FFMPEG\bin or next to FractalDive, then try making the movie again. " +
+        "You can still explore fractals without it.";
+
     public static string? FindFfmpeg() => Find("ffmpeg.exe");
 
     /// <summary>ffprobe: prefer the directory the chosen ffmpeg lives in, then the standard search.</summary>

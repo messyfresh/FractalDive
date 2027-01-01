@@ -93,7 +93,7 @@ public sealed class MovieJobRunner
         try
         {
             if (ffmpeg is null)
-                throw new InvalidOperationException("ffmpeg.exe not found (bundled, C:\\FFMPEG\\bin, PATH)");
+                throw new InvalidOperationException(FfmpegLocator.MissingFfmpegMessage);
 
             using var wakeLock = new WakeLock();
 
@@ -223,7 +223,7 @@ public sealed class MovieJobRunner
 
             // ---- validate, then publish.
             if (ffprobe is null)
-                throw new InvalidOperationException("ffprobe.exe not found; cannot validate the encode");
+                throw new InvalidOperationException(FfmpegLocator.MissingFfprobeMessage);
             var valSw = Stopwatch.StartNew();
             validation = await ProbeAsync(ffprobe, tempPath);
             valSw.Stop();
