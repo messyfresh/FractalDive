@@ -358,6 +358,33 @@ public sealed class SceneStore : IDisposable
     }
 
     /// <summary>
+    /// Delete every history entry (and any snapshot left unreferenced),
+    /// leaving the session pointer and named spots untouched. Used by the
+    /// Equation Lab (Round 6): applying a new equation starts a fresh Lab
+    /// history, because history entries are views of one equation.
+    /// </summary>
+    public void ClearHistory()
+    {
+        lock (_gate)
+        {
+            using var tx = _connection.BeginTransaction();
+            using (var cmd = _connection.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    DELETE FROM history_state;
+                    DELETE FROM history_entries;
+                    DELETE FROM snapshots
+                    WHERE id NOT IN (SELECT current_snapshot_id FROM session)
+                      AND id NOT IN (SELECT snapshot_id FROM spots);
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+    }
+
+    /// <summary>
     /// Bound history growth: drop the oldest entries beyond
     /// <paramref name="maxEntries"/>, never the current entry. Spots and
     /// the session pointer are unaffected (their snapshots stay referenced).
@@ -659,6 +686,13 @@ public static class StatePaths
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FractalDive");
 
     public static string StateDbPath => Path.Combine(StateDirectory, "state.db");
+
+    /// <summary>
+    /// The Equation Lab's own store file (Round 6). A separate database is
+    /// the Lab's isolation boundary: Lab work can never touch the main
+    /// explorer's state, and the main app never opens this file.
+    /// </summary>
+    public static string LabDbPath => Path.Combine(StateDirectory, "lab-state.db");
 
     /// <summary>Portable backup outside package-managed storage (Astra §5.4).</summary>
     public static string BackupDbPath => Path.Combine(
