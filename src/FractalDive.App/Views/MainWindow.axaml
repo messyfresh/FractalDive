@@ -23,7 +23,7 @@
         </Style>
     </Window.Styles>
 
-    <Grid RowDefinitions="Auto,Auto,*,Auto">
+    <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
 
         <!-- Main controls: every action is a big, word-labeled button. -->
         <WrapPanel Grid.Row="0" Margin="6,6,6,0">
@@ -38,8 +38,29 @@
             <Button Classes="big" Content="My Spots" Command="{Binding ToggleSpotsCommand}" />
         </WrapPanel>
 
+        <!-- Fractal families: one big labeled button each. -->
+        <ItemsControl Grid.Row="1" ItemsSource="{Binding FamilyList}" Margin="6,2,6,0">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <StackPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:FamilyItem">
+                    <Button Command="{Binding SelectCommand}" Margin="3" Padding="12,4">
+                        <StackPanel>
+                            <TextBlock Text="{Binding Name}" FontSize="14"
+                                       HorizontalAlignment="Center" />
+                            <TextBlock Text="{Binding Marker}" FontSize="10"
+                                       HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
         <!-- Palettes, wheel speed, status. -->
-        <DockPanel Grid.Row="1" Margin="6,2,6,6" LastChildFill="False">
+        <DockPanel Grid.Row="2" Margin="6,2,6,6" LastChildFill="False">
             <ItemsControl DockPanel.Dock="Left" ItemsSource="{Binding PaletteList}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
@@ -71,13 +92,14 @@
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
                         VerticalAlignment="Center" Spacing="14">
                 <TextBlock Text="{Binding ZoomText}" FontSize="14" />
+                <TextBlock Text="{Binding SpanText}" FontSize="14" />
                 <TextBlock Text="{Binding IterationsText}" FontSize="14" />
                 <TextBlock Text="{Binding StatusText}" FontSize="14" />
             </StackPanel>
         </DockPanel>
 
         <!-- Fractal canvas + overlays. -->
-        <Grid Grid.Row="2" x:Name="CanvasHost" Background="Black" Focusable="True">
+        <Grid Grid.Row="3" x:Name="CanvasHost" Background="Black" Focusable="True">
             <Image x:Name="FractalImage" Stretch="Fill"
                    Source="{Binding CurrentBitmap}"
                    RenderTransformOrigin="0,0" />
@@ -139,7 +161,7 @@
         </Grid>
 
         <!-- Recent places filmstrip -->
-        <Border Grid.Row="3" Background="#FF1A1A1E" Padding="4">
+        <Border Grid.Row="4" Background="#FF1A1A1E" Padding="4">
             <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
                 <ItemsControl ItemsSource="{Binding Filmstrip}">
                     <ItemsControl.ItemsPanel>

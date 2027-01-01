@@ -14,11 +14,14 @@ using FractalDive.Core;
 namespace FractalDive.App.ViewModels;
 
 /// <summary>
-/// The explorer brain: camera (decimal), wheel-zoom animation in the log
-/// domain, progressive preview→final rendering with generation-tagged
-/// stale-frame discard, transform-the-last-frame feedback during motion,
-/// and the full never-lose-your-place state integration (checkpoints every
-/// 300 ms during movement, commit at gesture end, restore on launch).
+/// The explorer brain: camera (Round 4: FractalCamera — BigFloat + canonical
+/// decimal strings, exact to span ~1e-100; no double ever holds an absolute
+/// coordinate), wheel-zoom animation in the log domain, progressive
+/// preview→final rendering with generation-tagged stale-frame discard,
+/// transform-the-last-frame feedback during motion, fractal-family
+/// switching, and the full never-lose-your-place state integration
+/// (checkpoints every 300 ms during movement, commit at gesture end,
+/// restore on launch).
 /// </summary>
 public partial class MainViewModel : ViewModelBase, IDisposable
 {
@@ -27,10 +30,9 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private ComputeSharpRenderer? _rendererCache;
     private ComputeSharpRenderer Renderer => _rendererCache ??= new ComputeSharpRenderer();
 
-    // Camera (decimal: exact to ~1e-28 span; scenes persist as decimal TEXT).
-    private decimal _cx = CameraMath.DefaultCenterX;
-    private decimal _cy = CameraMath.DefaultCenterY;
-    private decimal _span = CameraMath.DefaultSpan;
+    // Camera (FractalCamera: BigFloat values + canonical strings).
+    private FractalCamera _camera = FractalCamera.FromStrings("-0.5", "0", "3.5");
+    private string _familyId = Fractals.MandelbrotId;
     private string _paletteId = Palettes.Rainbow.Id;
 
     // Viewport in render pixels.
@@ -42,7 +44,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private CancellationTokenSource? _renderCts;
     private RenderResult? _lastResult;
     private SceneSnapshot? _lastResultScene;
-    private (decimal X, decimal Y, decimal Span) _displayedCamera;
+    private (string X, string Y, string Span) _displayedCamera = ("-0.5", "0", "3.5");
     private bool _hasFrame;
     private long _thumbEntryId = -1;
     private string _thumbSceneKey = "";
@@ -50,11 +52,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     // Gestures / animation.
     private bool _gestureActive;
     private string _gestureKind = "zoom";
-    private (decimal X, decimal Y, decimal Span) _panStart;
+    private FractalCamera _panStart = FractalCamera.FromStrings("-0.5", "0", "3.5");
     private double _panStartPx, _panStartPy;
     private bool _animating;
-    private decimal _targetSpan;
-    private decimal _anchorX, _anchorY;
+    private BigFloat _targetSpan = BigFloat.Parse("3.5", 256);
+    private BigFloat _anchorX = BigFloat.Zero(256), _anchorY = BigFloat.Zero(256);
     private double _anchorPx, _anchorPy;
     private DateTime _lastPreviewRequestUtc = DateTime.MinValue;
     private bool _cameraDirty;
@@ -78,7 +80,9 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private WriteableBitmap? _currentBitmap;
     [ObservableProperty] private string _statusText = "Ready";
     [ObservableProperty] private string _zoomText = "";
+    [ObservableProperty] private string _spanText = "";
     [ObservableProperty] private string _iterationsText = "";
+    [ObservableProperty] private string _currentFamilyId = Fractals.MandelbrotId;
     [ObservableProperty] private bool _isRendering;
     [ObservableProperty] private double _wheelSpeedPercent = 50;
     [ObservableProperty] private PaletteDef _selectedPalette = Palettes.Rainbow;
@@ -90,6 +94,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _isDeleteConfirmOpen;
 
     public ObservableCollection<PaletteItem> PaletteList { get; } = [];
+    public ObservableCollection<FamilyItem> FamilyList { get; } = [];
     public ObservableCollection<ThumbItem> Filmstrip { get; } = [];
     public ObservableCollection<ThumbItem> Spots { get; } = [];
 
@@ -98,6 +103,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         _designMode = Design.IsDesignMode;
         foreach (var def in Palettes.All)
             PaletteList.Add(new PaletteItem(def, SelectPalette));
+        foreach (var def in Fractals.All)
+            FamilyList.Add(new FamilyItem(def, SwitchFamily));
 
         _store = _designMode
             ? new SceneStore(Path.Combine(Path.GetTempPath(), "fractaldivetests", "design.db"))
@@ -146,37 +153,78 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     // ---------------- scene helpers ----------------
 
     private SceneSnapshot CurrentSceneSnapshot() => new(
-        CameraMath.Dec(_cx), CameraMath.Dec(_cy), CameraMath.Dec(_span),
-        CameraMath.ZoomForSpan(_span), "mandelbrot", _paletteId, "auto", 1);
+        _camera.CenterXString, _camera.CenterYString, _camera.SpanString,
+        _camera.ZoomRatio(), _familyId, _paletteId, "auto", 1);
 
     private void SetCameraFromScene(SceneSnapshot scene)
     {
-        _cx = CameraMath.ParseDec(scene.CenterX);
-        _cy = CameraMath.ParseDec(scene.CenterY);
-        _span = CameraMath.ParseDec(scene.HorizontalSpan);
+        _camera = FractalCamera.FromScene(scene);
+        _familyId = Fractals.Get(scene.FractalId).Id;
         _paletteId = scene.PaletteId;
         SelectedPalette = Palettes.Get(_paletteId);
+        SyncFamilySelection();
     }
 
     private static bool ScenesEqual(SceneSnapshot a, SceneSnapshot b) =>
         a.CenterX == b.CenterX && a.CenterY == b.CenterY
-        && a.HorizontalSpan == b.HorizontalSpan && a.PaletteId == b.PaletteId;
+        && a.HorizontalSpan == b.HorizontalSpan && a.PaletteId == b.PaletteId
+        && a.FractalId == b.FractalId;
 
     private static string FormatZoom(double z)
     {
-        if (z < 1000) return $"×{z:0}";
+        // Cameron-readable: thousands separators while that is legible
+        // ("×1,000,000"), scientific notation once it is not.
+        if (z < 1e16) return "×" + z.ToString("N0", CultureInfo.InvariantCulture);
         int exp = (int)Math.Floor(Math.Log10(z));
         double m = z / Math.Pow(10, exp);
         return $"×{m:0.00}e{exp}";
     }
 
+    private static string FormatSpan(string span)
+    {
+        // Short strings read best verbatim ("3.5", "0.0000035", "3.5e-20");
+        // long canonical strings collapse to compact scientific form.
+        if (span.Length <= 10) return span;
+        double log10 = BigFloat.Parse(span, 64).Log2Approx() * Math.Log10(2.0);
+        int exp = (int)Math.Floor(log10);
+        double mantissa = Math.Pow(10.0, log10 - exp);
+        if (mantissa >= 9.9995) { mantissa /= 10.0; exp++; }
+        return $"{mantissa:0.00}e{exp}";
+    }
+
     private void UpdateStatus()
     {
-        ZoomText = "Zoom " + FormatZoom(CameraMath.ZoomForSpan(_span));
-        IterationsText = $"Iterations {IterationPolicy.CapForSpan(_span)}";
+        double zoom = _camera.ZoomRatio();
+        ZoomText = "Zoom " + FormatZoom(zoom);
+        SpanText = "Span " + FormatSpan(_camera.SpanString);
+        IterationsText = $"Iterations {IterationPolicy.CapForZoom(zoom)}";
         StatusText = IsRendering
             ? "Drawing…"
             : _lastResult is not null ? $"Ready · {_lastResult.Stats.Tier}" : "Ready";
+    }
+
+    // ---------------- families ----------------
+
+    private void SwitchFamily(FamilyItem item) => SwitchFamily(item.Def.Id);
+
+    public void SwitchFamily(string familyId)
+    {
+        var def = Fractals.Get(familyId);
+        if (def.Id == _familyId) return;
+        StopAnimation(commit: false);
+        _gestureActive = false;
+        _familyId = def.Id;
+        _camera = FractalCamera.FromStrings(def.DefaultCenterX, def.DefaultCenterY, def.DefaultSpan);
+        SyncFamilySelection();
+        BeginGesture("family");
+        EndGesture();
+    }
+
+    private void SyncFamilySelection()
+    {
+        CurrentFamilyId = _familyId;
+        foreach (var item in FamilyList)
+            item.IsCurrent = item.Def.Id == _familyId;
     }
 
     // ---------------- viewport ----------------
@@ -216,7 +264,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         _renderCts = cts;
         var scene = CurrentSceneSnapshot();
         string palette = _paletteId;
-        int cap = IterationPolicy.CapForSpan(_span);
+        int cap = IterationPolicy.CapForZoom(_camera.ZoomRatio());
         int w = _viewW, h = _viewH;
         IsRendering = true;
         UpdateStatus();
@@ -229,14 +277,12 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     int pw = Math.Max(160, w / 3), ph = Math.Max(90, h / 3);
                     int pcap = Math.Min(cap, 400);
                     var preview = await Renderer.RenderAsync(
-                        new RenderRequest(scene.CenterX, scene.CenterY, scene.HorizontalSpan,
-                            pw, ph, pcap, RenderQuality.Preview), cts.Token);
+                        RenderRequest.FromScene(scene, pw, ph, pcap, RenderQuality.Preview), cts.Token);
                     var pbgra = Palettes.ColorizeToArray(preview.Counts, preview.Smooth, pcap, palette);
                     Dispatcher.UIThread.Post(() => ApplyFrame(gen, preview, pbgra, scene, isFinal: false));
                 }
                 var final = await Renderer.RenderAsync(
-                    new RenderRequest(scene.CenterX, scene.CenterY, scene.HorizontalSpan,
-                        w, h, cap, RenderQuality.Final), cts.Token);
+                    RenderRequest.FromScene(scene, w, h, cap, RenderQuality.Final), cts.Token);
                 var fbgra = Palettes.ColorizeToArray(final.Counts, final.Smooth, cap, palette);
                 Dispatcher.UIThread.Post(() => ApplyFrame(gen, final, fbgra, scene, isFinal: true));
             }
@@ -273,10 +319,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         }
         _lastResult = result;
         _lastResultScene = scene;
-        _displayedCamera = (
-            CameraMath.ParseDec(scene.CenterX),
-            CameraMath.ParseDec(scene.CenterY),
-            CameraMath.ParseDec(scene.HorizontalSpan));
+        _displayedCamera = (scene.CenterX, scene.CenterY, scene.HorizontalSpan);
         _hasFrame = true;
         FrameUpdated?.Invoke();
         UpdateTransform();
@@ -293,7 +336,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         if (!_hasFrame) return;
         var (scale, tx, ty) = FrameTransform.Compute(
             _displayedCamera.X, _displayedCamera.Y, _displayedCamera.Span,
-            _cx, _cy, _span, _viewW, _viewH);
+            _camera.CenterXString, _camera.CenterYString, _camera.SpanString,
+            _viewW, _viewH);
         TransformChanged?.Invoke(new Matrix(scale, 0, 0, scale, tx, ty));
     }
 
@@ -372,7 +416,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         StopAnimation(commit: false);
         BeginGesture("pan");
-        _panStart = (_cx, _cy, _span);
+        _panStart = _camera.Clone();
         _panStartPx = px;
         _panStartPy = py;
     }
@@ -380,10 +424,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     public void PanTo(double px, double py)
     {
         if (!_gestureActive) return;
-        decimal pitch = _panStart.Span / _viewW; // per-pixel, both axes (square pixels)
-        _cx = _panStart.X - (decimal)(px - _panStartPx) * pitch;
-        _cy = _panStart.Y + (decimal)(py - _panStartPy) * pitch;
-        _span = _panStart.Span;
+        _camera.CopyFrom(_panStart);
+        _camera.PanByPixels(px - _panStartPx, py - _panStartPy, _viewW);
         _cameraDirty = true;
         UpdateTransform();
         UpdateStatus();
@@ -399,17 +441,18 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         {
             BeginGesture("zoom");
             _animating = true;
-            _targetSpan = _span;
+            _targetSpan = _camera.Span;
             _animTimer.Start();
         }
-        var (ax, ay) = CameraMath.PixelToComplex(_cx, _cy, _span, _viewW, _viewH, px, py);
+        var (ax, ay) = _camera.PixelToComplex(px, py, _viewW, _viewH);
         _anchorX = ax;
         _anchorY = ay;
         _anchorPx = px;
         _anchorPy = py;
-        decimal newTarget = _targetSpan / (decimal)Math.Pow(_wheelFactor, deltaY);
+        var newTarget = _targetSpan * BigFloat.FromDouble(
+            Math.Pow(_wheelFactor, -deltaY), _targetSpan.Precision);
         // Bounded queue: never let pending motion exceed 24 doublings.
-        double pending = Math.Abs(Math.Log2((double)(newTarget / _span)));
+        double pending = Math.Abs(newTarget.Log2Approx() - _camera.Log2Span());
         if (pending <= 24) _targetSpan = ClampSpan(newTarget);
     }
 
@@ -423,26 +466,26 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         {
             BeginGesture("zoom");
             _animating = true;
-            _targetSpan = _span;
+            _targetSpan = _camera.Span;
             _animTimer.Start();
         }
-        var (ax, ay) = CameraMath.PixelToComplex(_cx, _cy, _span, _viewW, _viewH, px, py);
+        var (ax, ay) = _camera.PixelToComplex(px, py, _viewW, _viewH);
         _anchorX = ax;
         _anchorY = ay;
         _anchorPx = px;
         _anchorPy = py;
-        _targetSpan = ClampSpan(_targetSpan / (decimal)factor);
+        _targetSpan = ClampSpan(_targetSpan
+            / BigFloat.FromDouble(factor, _targetSpan.Precision));
     }
 
     private void AnimationTick()
     {
-        double logCur = Math.Log2((double)_span);
-        double logTgt = Math.Log2((double)_targetSpan);
+        double logCur = _camera.Log2Span();
+        double logTgt = _targetSpan.Log2Approx();
         double diff = logTgt - logCur;
         if (Math.Abs(diff) < 0.002)
         {
-            _span = _targetSpan;
-            ApplyAnchor();
+            ApplyAnchor(_targetSpan);
             _animating = false;
             _animTimer.Stop();
             _cameraDirty = true;
@@ -452,19 +495,18 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             return;
         }
         double step = diff * 0.22; // exponential approach in the log domain
-        _span = (decimal)Math.Pow(2.0, logCur + step);
-        ApplyAnchor();
+        ApplyAnchor(_camera.SpanFromLog2(logCur + step));
         _cameraDirty = true;
         UpdateTransform();
         UpdateStatus();
         ThrottledPreview();
     }
 
-    private void ApplyAnchor()
+    private void ApplyAnchor(BigFloat newSpan)
     {
         // Keep the anchor's complex point fixed under its pixel.
-        _cx = _anchorX - ((decimal)(_anchorPx + 0.5) / _viewW - 0.5m) * _span;
-        _cy = _anchorY - (0.5m - (decimal)(_anchorPy + 0.5) / _viewH) * (_span * _viewH / _viewW);
+        _camera.ZoomKeepingAnchor(_anchorX, _anchorY, _anchorPx, _anchorPy,
+            _viewW, _viewH, newSpan);
     }
 
     private void StopAnimation(bool commit)
@@ -483,12 +525,15 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         RequestRender();
     }
 
-    private static decimal ClampSpan(decimal span)
+    private BigFloat ClampSpan(BigFloat span)
     {
-        // Interactive camera is decimal: keep the span inside decimal's
-        // comfortable range. The scene format itself has no such limit.
-        if (span < 1e-26m) return 1e-26m;
-        if (span > 100m) return 100m;
+        // The camera floor is per-family (Fractals registry): each family's
+        // renderer is validated only down to its MinSpan. Ceiling unchanged
+        // from Round 3.
+        var min = BigFloat.Parse(Fractals.Get(_familyId).MinSpan, span.Precision);
+        var max = BigFloat.FromInt(100, span.Precision);
+        if (span.CompareTo(min) < 0) return min;
+        if (span.CompareTo(max) > 0) return max;
         return span;
     }
 
@@ -516,7 +561,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         // Discard pending motion at the currently visible view.
         if (_animating)
         {
-            _targetSpan = _span;
+            _targetSpan = _camera.Span;
             _animating = false;
             _animTimer.Stop();
         }
@@ -541,9 +586,10 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         StopAnimation(commit: false);
         _gestureActive = false;
-        _cx = CameraMath.DefaultCenterX;
-        _cy = CameraMath.DefaultCenterY;
-        _span = CameraMath.DefaultSpan;
+        // Home / Reset View go to the CURRENT family's default view
+        // (Round 3 had only Mandelbrot; the target follows the family).
+        var def = Fractals.Get(_familyId);
+        _camera = FractalCamera.FromStrings(def.DefaultCenterX, def.DefaultCenterY, def.DefaultSpan);
         BeginGesture(kind);
         EndGesture();
     }
@@ -677,11 +723,10 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         StopAnimation(commit: false);
         BeginGesture("pan");
-        decimal pitch = _span / _viewW;
         // Arrow keys move the VIEW in the arrow's direction (dxPx/dyPx are
-        // signed: Right = +x, Down = +y on screen).
-        _cx += (decimal)dxPx * pitch;
-        _cy -= (decimal)dyPx * pitch;
+        // signed: Right = +x, Down = +y on screen). PanByPixels applies
+        // (-dx, +dy) to the center, so both signs flip here.
+        _camera.PanByPixels(-dxPx, -dyPx, _viewW);
         _cameraDirty = true;
         UpdateTransform();
         UpdateStatus();

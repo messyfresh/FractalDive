@@ -18,19 +18,21 @@ sealed class Program
 
         // Headless state hooks (used by build verification / the kill test —
         // they drive the real product store, never a test double):
-        //   --seed-scene X Y SPAN [PALETTE]   write a scene as current + a history entry
-        //   --dump-state PATH                 write "X|Y|SPAN|PALETTE" of the current scene
+        //   --seed-scene X Y SPAN [PALETTE] [FAMILY]  write a scene as current + a history entry
+        //   --dump-state PATH                 write "X|Y|SPAN|PALETTE|FAMILY" of the current scene
+        //   --inspect-db PATH OUTFILE         dump current/history/spots of an arbitrary state DB
         if (args.Length >= 4 && args[0] == "--seed-scene")
         {
             using var store = StatePaths.OpenDefault();
-            decimal span = CameraMath.ParseDec(args[3]);
             var scene = new SceneSnapshot(
                 args[1], args[2], args[3],
-                CameraMath.ZoomForSpan(span),
-                "mandelbrot", args.Length >= 5 ? args[4] : "rainbow", "auto", 1);
+                CameraMath.ZoomForSpanString(args[3]),
+                args.Length >= 6 ? args[5] : "mandelbrot",
+                args.Length >= 5 ? args[4] : "rainbow", "auto", 1);
             store.SaveScene(scene);
             store.CommitHistoryEntry(scene, "seed", null);
-            Console.WriteLine("SEEDED " + scene.CenterX + "|" + scene.CenterY + "|" + scene.HorizontalSpan);
+            Console.WriteLine("SEEDED " + scene.CenterX + "|" + scene.CenterY + "|" + scene.HorizontalSpan
+                + "|" + scene.PaletteId + "|" + scene.FractalId);
             return 0;
         }
         if (args.Length >= 1 && args[0] == "--backup-now")
@@ -61,7 +63,33 @@ sealed class Program
             var scene = store.LoadCurrent();
             File.WriteAllText(args[1], scene is null
                 ? "EMPTY"
-                : string.Join("|", scene.CenterX, scene.CenterY, scene.HorizontalSpan, scene.PaletteId));
+                : string.Join("|", scene.CenterX, scene.CenterY, scene.HorizontalSpan, scene.PaletteId, scene.FractalId));
+            return 0;
+        }
+
+        // Round 4 migration check: a Round 3 state DB must open under the
+        // new code with history/spots intact.
+        if (args.Length >= 3 && args[0] == "--inspect-db")
+        {
+            var lines = new List<string>();
+            try
+            {
+                using var store = new SceneStore(args[1]);
+                var cur = store.LoadCurrent();
+                lines.Add("current=" + (cur is null ? "EMPTY"
+                    : string.Join("|", cur.CenterX, cur.CenterY, cur.HorizontalSpan, cur.PaletteId, cur.FractalId)));
+                lines.Add("history=" + store.HistoryCount);
+                var spots = store.ListSpots();
+                lines.Add("spots=" + spots.Count);
+                foreach (var s in spots)
+                    lines.Add("spot=" + s.Name + "|" + string.Join("|",
+                        s.Scene.CenterX, s.Scene.CenterY, s.Scene.HorizontalSpan, s.Scene.PaletteId, s.Scene.FractalId));
+                foreach (var e in store.GetHistory())
+                    lines.Add("entry=" + e.Id + "|" + e.Kind + "|" + string.Join("|",
+                        e.Scene.CenterX, e.Scene.CenterY, e.Scene.HorizontalSpan, e.Scene.PaletteId, e.Scene.FractalId));
+            }
+            catch (Exception ex) { lines.Add("ERROR " + ex.Message); }
+            File.WriteAllLines(args[2], lines);
             return 0;
         }
 

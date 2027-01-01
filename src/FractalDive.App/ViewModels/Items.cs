@@ -25,6 +25,28 @@ public sealed class PaletteItem
     public ICommand SelectCommand { get; }
 }
 
+/// <summary>A fractal-family button (Mandelbrot, Tricorn, …).</summary>
+public sealed partial class FamilyItem : ObservableObject
+{
+    public FamilyItem(FractalDef def, Action<FamilyItem> onSelect)
+    {
+        Def = def;
+        SelectCommand = new RelayCommand(() => onSelect(this));
+    }
+
+    public FractalDef Def { get; }
+    public string Name => Def.Name;
+    public ICommand SelectCommand { get; }
+
+    [ObservableProperty]
+    private bool _isCurrent;
+
+    /// <summary>Kid-readable marker under the name.</summary>
+    public string Marker => IsCurrent ? "▼ showing" : "";
+
+    partial void OnIsCurrentChanged(bool value) => OnPropertyChanged(nameof(Marker));
+}
+
 /// <summary>One filmstrip or spot-gallery tile.</summary>
 public sealed partial class ThumbItem : ObservableObject
 {
