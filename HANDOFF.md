@@ -675,3 +675,6 @@ uninstall through Windows Settings â†’ Apps.
 - One stale README paragraph (under "Run it / Build it") still describes the
   copy-the-folder route as "no installer" â€” it remains true for the portable/dev
   path; the new Install section is the primary route.
+
+
+**Correction (Jan 1, 2027, 14:36 CST, at Scotts report):** The Round 11 entry above states Scott ran the first v1.1.0 -> v1.1.1 update himself through the apps buttons. Scott states he did not click anything and was away from the computer, and the evidence supports him: the logged driver run (update-drive.log, START 14:24:28) found v1.1.0 installed and performed the update itself, and the 14:22:04 download/apply timestamps are consistent with an earlier unlogged driver attempt by the coordinator (see close10912.ps1, 14:24:01, closing that runs relaunched process) � not with Scott. The human ran it unprompted claim is RETRACTED. The end-to-end self-update proof stands on the two driver-run updates; no human-run update has occurred.
