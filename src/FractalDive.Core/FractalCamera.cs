@@ -63,6 +63,14 @@ public sealed class FractalCamera
     public static FractalCamera FromScene(SceneSnapshot scene) =>
         FromStrings(scene.CenterX, scene.CenterY, scene.HorizontalSpan);
 
+    /// <summary>Create a camera using the same span-based precision and formatting as a live gesture.</summary>
+    public static FractalCamera FromValues(BigFloat cx, BigFloat cy, BigFloat span)
+    {
+        var camera = new FractalCamera();
+        camera.SetValues(cx, cy, span);
+        return camera;
+    }
+
     /// <summary>Deep copy (BigFloat is immutable; strings are shared safely).</summary>
     public FractalCamera Clone() => new()
     {
