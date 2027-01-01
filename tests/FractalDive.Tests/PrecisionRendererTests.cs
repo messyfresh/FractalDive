@@ -3,6 +3,7 @@ using Xunit.Abstractions;
 
 namespace FractalDive.Tests;
 
+[Collection("GpuTests")]
 public class DdRendererTests(ITestOutputHelper output)
 {
     internal static readonly RenderRequest Seahorse = new(
@@ -56,6 +57,7 @@ public class DdRendererTests(ITestOutputHelper output)
     }
 }
 
+[Collection("GpuTests")]
 public class RescaledPreviewTests(ITestOutputHelper output)
 {
     [Fact]

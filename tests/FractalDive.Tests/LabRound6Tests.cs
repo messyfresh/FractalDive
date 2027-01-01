@@ -13,6 +13,7 @@ namespace FractalDive.Tests;
 /// crash), and GPU identity agreement between Lab-compiled equations and
 /// the built-in families they duplicate.
 /// </summary>
+[Collection("GpuTests")]
 public class LabSessionTests : IDisposable
 {
     private readonly string _dir =
@@ -143,6 +144,7 @@ public class LabSessionTests : IDisposable
 
 /// <summary>Isolation: a full Lab session — and a Lab crash — leave the main
 /// store's content identical, at API level and at raw file-byte level.</summary>
+[Collection("GpuTests")]
 public class LabIsolationTests : IDisposable
 {
     private readonly string _dir =
@@ -303,6 +305,7 @@ public class LabIsolationTests : IDisposable
 /// same escape counts as the built-in families at the same view. Tolerance
 /// is the documented graze tolerance: counts equal or within 1; anything
 /// beyond that is a mismatch, and mismatches must be vanishingly rare.</summary>
+[Collection("GpuTests")]
 public class LabIdentityTests(ITestOutputHelper output)
 {
     private const int W = 320, H = 200, Cap = 256;

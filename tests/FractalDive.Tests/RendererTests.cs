@@ -8,6 +8,7 @@ namespace FractalDive.Tests;
 /// check against the PRODUCT renderer: same center, same 600-sample grid,
 /// same System.Decimal direct-iteration oracle as spikes/Shared/Benchmark.cs.
 /// </summary>
+[Collection("GpuTests")]
 public class RendererTests
 {
     private const string LadderX = "-0.743643887037151";

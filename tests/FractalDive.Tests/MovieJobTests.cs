@@ -10,6 +10,7 @@ namespace FractalDive.Tests;
 /// same conventions as the existing renderer tests. If FFmpeg is absent
 /// the encode tests return early (documented absence, not a pass claim).
 /// </summary>
+[Collection("GpuTests")]
 public class MovieJobTests
 {
     private static SceneSnapshot Scene(string x, string y, string span, string palette = "rainbow") =>

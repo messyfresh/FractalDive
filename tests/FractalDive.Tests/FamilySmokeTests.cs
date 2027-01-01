@@ -17,6 +17,7 @@ namespace FractalDive.Tests;
 /// real escapes, not an all-interior view. Candidates are validated with
 /// the oracle before the GPU render runs.
 /// </summary>
+[Collection("GpuTests")]
 public class FamilySmokeTests
 {
     private static (string X, string Y) FindDeepBoundaryCenter(FractalDef def)
