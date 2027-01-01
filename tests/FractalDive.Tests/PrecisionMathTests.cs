@@ -79,7 +79,25 @@ public class DdOrbitTests
         var dd = ReferenceOrbit.ComputeDd(family, "1", "1", 10, 160, out int count);
         Assert.Equal(real, dd[8]);
         Assert.Equal(imaginary, dd[10]);
-        Assert.Equal(family == "tricorn" ? 4 : 3, count);
+        // Round 9: the reference orbit no longer stops at the first
+        // |Z| > 2 iterate — it runs to the reference bailout |Z| > 1000
+        // (see ReferenceOrbit.ComputeOrbit). The old counts (4 for
+        // tricorn, 3 for the multibrots) encoded the stop-at-escape
+        // behavior whose weak-escape shell caused false-interior pixels;
+        // the second-iterate values above are the actual subject of this
+        // test and are unchanged. New contract: the orbit runs PAST the
+        // old stopping point and ends either at the iteration cap or
+        // with a last point beyond the reference bailout.
+        int oldCount = family == "tricorn" ? 4 : 3;
+        Assert.True(count > oldCount,
+            $"{family}: orbit count {count} should exceed the pre-Round-9 count {oldCount}");
+        if (count <= 10)
+        {
+            double re = dd[4 * (count - 1)], im = dd[4 * (count - 1) + 2];
+            double absLast = Math.Sqrt(re * re + im * im);
+            Assert.True(absLast > 1000.0,
+                $"{family}: last orbit point |Z| = {absLast:G4}, expected > 1000");
+        }
     }
 
     [Fact]
