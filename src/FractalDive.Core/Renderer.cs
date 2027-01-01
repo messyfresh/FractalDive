@@ -24,11 +24,13 @@ public sealed record RenderRequest(
     int Width,
     int Height,
     int IterationCap,
-    RenderQuality Quality)
+    RenderQuality Quality,
+    string FamilyId = Fractals.MandelbrotId)
 {
     public static RenderRequest FromScene(SceneSnapshot scene, int width, int height,
         int iterationCap, RenderQuality quality) =>
-        new(scene.CenterX, scene.CenterY, scene.HorizontalSpan, width, height, iterationCap, quality);
+        new(scene.CenterX, scene.CenterY, scene.HorizontalSpan, width, height,
+            iterationCap, quality, scene.FractalId);
 }
 
 public sealed record RenderStats(
