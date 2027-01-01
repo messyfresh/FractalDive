@@ -41,4 +41,10 @@ Running log of the build, round by round. Each entry records what was done, the 
 **Rule:** FractalShark is installed OUTSIDE this repo, at `C:\Projects\FractalDive-tools\fractalshark-0.546`. Nothing from it is committed here. Results are recorded in `docs/benchmarks/fractalshark-0.546-smoke.md`.
 
 ### Evidence and gaps
-- (filled in at gate — see the benchmark doc)
+- Full write-up: `docs/benchmarks/fractalshark-0.546-smoke.md`. Headline numbers (SCOTT-DESKTOP bench: RTX 4070, driver 621.47, Ryzen 9 9900X):
+  - Release asset `FractalShark-0.546.zip`, 470,411,790 bytes, downloaded and extracted outside the repo.
+  - Movie render: exit 0, **150 frames in 18.7 s**, 108.2 MiB of PNGs on disk.
+  - Backend: AutoSelect engages the CUDA GPU on this machine (still render with identical parameters logs `Using "Gpu1x32"`; `--no-gpu` logs `Using "Cpu64"`). The movie log itself does not print the chosen algorithm — see the benchmark doc for the exact evidence chain.
+  - Encode: `h264_nvenc` (p5, cq 18), **150 frames in 1.69 s**; ffprobe validates the MP4 completely: h264, 1920×1080, yuv420p, 30/1 fps, 150 frames, 5.000 s, 13,600,514 bytes. First/middle/last frames are all distinct, and the deepest movie frame is byte-identical to an independently rendered GPU still of the same view.
+  - One deviation from Astra's script: his `%020d.png` image2 pattern fails on this FFmpeg build ("no file … in the range 0-4"); a generated ffconcat list + `-fps_mode passthrough` was used instead, changing only the input method. Details and failed intermediate attempts are in the benchmark doc.
+- Gaps: the off-center batch-of-stills camera-path probe was not run this round (carries to Round 2 gate work); the MP4 has not been eyeballed or KineMaster-tested yet (needs Cameron's editing device); nothing here measures Cameron's PC or deep (10¹⁰⁰-class) performance.
