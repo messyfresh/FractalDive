@@ -51,7 +51,19 @@ public partial class MainWindow : Window
 
     private (double X, double Y) RenderPos(PointerEventArgs e)
     {
-        var p = e.GetPosition(FractalImage);
+        // Round 8 fix: positions MUST come from the untransformed host.
+        // FractalImage carries the frame-compensation RenderTransform
+        // during every gesture, and GetPosition(visual) returns coordinates
+        // in that visual's PRE-transform local space (Avalonia maps the
+        // point through TransformToVisual, RenderTransform included).
+        // Reading positions against the image therefore fed the camera
+        // pixels of the DISPLAYED frame instead of the current view:
+        // the zoom anchor walked as the transform evolved (shake), and
+        // sustained zooming walked the view off its target into blank
+        // exterior or the black interior. CanvasHost has no transform
+        // and exactly overlays the image's layout box, so its space is
+        // the current camera's host space.
+        var p = e.GetPosition(CanvasHost);
         return (p.X * Scale, p.Y * Scale);
     }
 
@@ -106,7 +118,7 @@ public partial class MainWindow : Window
     private void OnCanvasDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (_vm is null) return;
-        var p = e.GetPosition(FractalImage);
+        var p = e.GetPosition(CanvasHost);
         _vm.DoubleTapZoom(p.X * Scale, p.Y * Scale);
         e.Handled = true;
     }

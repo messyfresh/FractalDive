@@ -55,6 +55,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     // Rendering pipeline.
     private int _generation;
     private CancellationTokenSource? _renderCts;
+    // Round 8: render coalescing (see RequestRender). While a render is
+    // in flight, further requests only set _renderPending; the in-flight
+    // frame stays current-generation and is presented when it lands.
+    private bool _renderBusy;
+    private bool _renderPending;
     private RenderResult? _lastResult;
     private SceneSnapshot? _lastResultScene;
     private (string X, string Y, string Span) _displayedCamera = ("-0.5", "0", "3.5");
@@ -72,6 +77,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private BigFloat _anchorX = BigFloat.Zero(256), _anchorY = BigFloat.Zero(256);
     private double _anchorPx, _anchorPy;
     private DateTime _lastPreviewRequestUtc = DateTime.MinValue;
+    private DateTime _lastTickUtc = DateTime.MinValue;
     private bool _cameraDirty;
     private bool _prefsDirty;
     private double _wheelFactor = 2.0;
@@ -298,6 +304,29 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     public void RequestRender()
     {
         if (_designMode) return;
+        // Round 8 (deep-zoom black fix): coalesce, don't cancel-and-
+        // discard. The old code incremented the generation and cancelled
+        // the in-flight render on EVERY request. During a continuous
+        // deep zoom the preview tier (rescaled-FP32 perturbation plus a
+        // high-precision reference orbit) can take longer than the
+        // 150 ms preview throttle, so each preview was cancelled — or
+        // finished just after the next request and was discarded as
+        // stale — and no fresh deep frame EVER landed. The canvas kept
+        // stretching the last shallow frame; zoomed far enough, its
+        // anchor region reads as flat black. Now a request that arrives
+        // while a render is busy only marks a pending re-render: the
+        // in-flight frame stays current-generation and IS presented
+        // (transformed onto the live camera), and when it finishes, the
+        // pending request starts a fresh render for the then-current
+        // camera. Latest-wins is preserved — a completed frame is only
+        // ever shown through the transform onto the current camera, so
+        // the view never snaps backward.
+        if (_renderBusy)
+        {
+            _renderPending = true;
+            return;
+        }
+        _renderBusy = true;
         int gen = Interlocked.Increment(ref _generation);
         _renderCts?.Cancel();
         var cts = new CancellationTokenSource();
@@ -306,6 +335,13 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         string palette = _paletteId;
         int cap = IterationPolicy.CapForZoom(_camera.ZoomRatio());
         int w = _viewW, h = _viewH;
+        // While a gesture/animation is running, render previews only.
+        // A final for a mid-gesture camera is superseded by definition,
+        // and at deep spans it can hold the renderer's GPU lock for
+        // seconds-to-minutes against the previews that keep the view
+        // alive. The final is requested when the gesture ends (the
+        // gesture flags are cleared before that request).
+        bool previewOnly = _animating || _gestureActive;
         IsRendering = true;
         UpdateStatus();
         _ = Task.Run(async () =>
@@ -321,10 +357,13 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     var pbgra = Palettes.ColorizeToArray(preview.Counts, preview.Smooth, pcap, palette);
                     Dispatcher.UIThread.Post(() => ApplyFrame(gen, preview, pbgra, scene, isFinal: false));
                 }
-                var final = await Renderer.RenderAsync(
-                    RenderRequest.FromScene(scene, w, h, cap, RenderQuality.Final), cts.Token);
-                var fbgra = Palettes.ColorizeToArray(final.Counts, final.Smooth, cap, palette);
-                Dispatcher.UIThread.Post(() => ApplyFrame(gen, final, fbgra, scene, isFinal: true));
+                if (!previewOnly)
+                {
+                    var final = await Renderer.RenderAsync(
+                        RenderRequest.FromScene(scene, w, h, cap, RenderQuality.Final), cts.Token);
+                    var fbgra = Palettes.ColorizeToArray(final.Counts, final.Smooth, cap, palette);
+                    Dispatcher.UIThread.Post(() => ApplyFrame(gen, final, fbgra, scene, isFinal: true));
+                }
             }
             catch (OperationCanceledException) { /* superseded */ }
             catch (Exception ex)
@@ -336,27 +375,57 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     StatusText = "Render problem: " + ex.Message;
                 });
             }
+            finally
+            {
+                Dispatcher.UIThread.Post(() => OnRenderTaskFinished(gen));
+            }
         });
+    }
+
+    private void OnRenderTaskFinished(int gen)
+    {
+        _renderBusy = false;
+        if (gen == _generation && !_animating && !_gestureActive)
+            IsRendering = false;
+        if (_renderPending)
+        {
+            _renderPending = false;
+            RequestRender();
+        }
+        UpdateStatus();
     }
 
     private void ApplyFrame(int gen, RenderResult result, byte[] bgra, SceneSnapshot scene, bool isFinal)
     {
         if (gen != _generation) return; // stale frame: discard
-        if (CurrentBitmap is null
-            || CurrentBitmap.PixelSize.Width != result.Width
-            || CurrentBitmap.PixelSize.Height != result.Height)
+        // Round 8 (zoom-start flicker fix): when the frame size changes
+        // (settled full-size final -> first 1/3-size preview of a
+        // gesture, and back at gesture end), the replacement bitmap
+        // must be fully written BEFORE it becomes CurrentBitmap. The
+        // old code assigned the new WriteableBitmap first — a fresh
+        // WriteableBitmap is zero-filled, i.e. black — and copied the
+        // pixels in afterwards; Avalonia's compositor thread can
+        // present the assigned bitmap in between, producing one or a
+        // few black frames exactly when a zoom starts. Fill first,
+        // swap second. (Same-size frames keep the write-in-place path.)
+        var bitmap = CurrentBitmap;
+        if (bitmap is null
+            || bitmap.PixelSize.Width != result.Width
+            || bitmap.PixelSize.Height != result.Height)
         {
-            CurrentBitmap = new WriteableBitmap(
+            bitmap = new WriteableBitmap(
                 new PixelSize(result.Width, result.Height), new Vector(96, 96),
                 PixelFormat.Bgra8888, AlphaFormat.Premul);
         }
-        using (var fb = CurrentBitmap.Lock())
+        using (var fb = bitmap.Lock())
         {
             int rowBytes = result.Width * 4;
             for (int y = 0; y < result.Height; y++)
                 Marshal.Copy(bgra, y * rowBytes,
                     fb.Address + y * fb.RowBytes, rowBytes);
         }
+        if (!ReferenceEquals(bitmap, CurrentBitmap))
+            CurrentBitmap = bitmap;
         _lastResult = result;
         _lastResultScene = scene;
         _displayedCamera = (scene.CenterX, scene.CenterY, scene.HorizontalSpan);
@@ -528,13 +597,24 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             ApplyAnchor(_targetSpan);
             _animating = false;
             _animTimer.Stop();
+            _lastTickUtc = DateTime.MinValue;
             _cameraDirty = true;
             UpdateTransform();
             UpdateStatus();
             EndGesture();
             return;
         }
-        double step = diff * 0.22; // exponential approach in the log domain
+        // Clock-driven exponential approach in the log domain (Round 8):
+        // the step fraction derives from elapsed wall time (tau ~ 65 ms,
+        // i.e. ~0.22 per 16.7 ms tick), so DispatcherTimer coalescing
+        // under render/bitmap load stretches the glide instead of making
+        // it judder the way a fixed per-tick fraction did.
+        var now = DateTime.UtcNow;
+        double dtMs = _lastTickUtc == DateTime.MinValue
+            ? 16.7
+            : Math.Clamp((now - _lastTickUtc).TotalMilliseconds, 1.0, 100.0);
+        _lastTickUtc = now;
+        double step = diff * (1.0 - Math.Exp(-dtMs / 65.0));
         ApplyAnchor(_camera.SpanFromLog2(logCur + step));
         _cameraDirty = true;
         UpdateTransform();
@@ -554,6 +634,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         if (!_animating) return;
         _animating = false;
         _animTimer.Stop();
+        _lastTickUtc = DateTime.MinValue;
         if (commit) EndGesture();
     }
 
@@ -761,6 +842,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         // Cancel any in-flight explorer render: the Lab has its own renderer.
         Interlocked.Increment(ref _generation);
         _renderCts?.Cancel();
+        _renderPending = false; // the Lab owns rendering until ExitLab
         Lab ??= new LabViewModel(_wheelFactor, ExitLab);
         IsLabOpen = true;
     }

@@ -86,7 +86,15 @@ public partial class LabView : UserControl
 
     private (double X, double Y) RenderPos(PointerEventArgs e)
     {
-        var p = e.GetPosition(LabImage);
+        // Round 8 fix (same defect as MainWindow): positions must come
+        // from the untransformed host. LabImage carries the frame-
+        // compensation RenderTransform during gestures, and GetPosition
+        // returns pre-transform local coordinates for the visual it is
+        // given — reading against the image fed the camera displayed-
+        // frame pixels instead of current-view pixels (anchor walk /
+        // shake / view sliding off target). LabCanvasHost has no
+        // transform and exactly overlays the image's layout box.
+        var p = e.GetPosition(LabCanvasHost);
         return (p.X * Scale, p.Y * Scale);
     }
 
@@ -136,7 +144,7 @@ public partial class LabView : UserControl
     private void OnCanvasDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (_vm is null) return;
-        var p = e.GetPosition(LabImage);
+        var p = e.GetPosition(LabCanvasHost);
         _vm.DoubleTapZoom(p.X * Scale, p.Y * Scale);
         e.Handled = true;
     }

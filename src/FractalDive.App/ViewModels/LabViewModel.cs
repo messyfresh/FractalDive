@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows.Input;
@@ -14,7 +14,7 @@ using FractalDive.Core.Lab;
 namespace FractalDive.App.ViewModels;
 
 /// <summary>
-/// The Equation Lab's UI brain: same preview→final generation-tagged
+/// The Equation Lab's UI brain: same previewâ†’final generation-tagged
 /// rendering pipeline, same gesture / checkpoint-commit rhythm, same
 /// palette-recolor-from-cache trick as the explorer, but backed by the
 /// Lab's own <see cref="LabSession"/> (own DB, own camera, own history,
@@ -35,6 +35,11 @@ public partial class LabViewModel : ViewModelBase, IDisposable
     // Rendering pipeline.
     private int _generation;
     private CancellationTokenSource? _renderCts;
+    // Round 8: render coalescing, same contract as MainViewModel â€” a
+    // request while a render is busy only marks a pending re-render;
+    // the in-flight frame stays current-generation and is presented.
+    private bool _renderBusy;
+    private bool _renderPending;
     private RenderResult? _lastResult;
     private (string X, string Y, string Span)? _lastResultScene;
     private (string X, string Y, string Span) _displayedCamera = ("-0.5", "0", "3.5");
@@ -51,6 +56,7 @@ public partial class LabViewModel : ViewModelBase, IDisposable
     private BigFloat _anchorX = BigFloat.Zero(256), _anchorY = BigFloat.Zero(256);
     private double _anchorPx, _anchorPy;
     private DateTime _lastPreviewRequestUtc = DateTime.MinValue;
+    private DateTime _lastTickUtc = DateTime.MinValue;
     private bool _cameraDirty;
     private bool _prefsDirty;
     private double _wheelFactor = 2.0;
@@ -161,7 +167,7 @@ public partial class LabViewModel : ViewModelBase, IDisposable
     {
         if (_syncingPalette) return;
         Session.PaletteId = value.Id;
-        // Instant recolor from cached iteration data — no re-render.
+        // Instant recolor from cached iteration data â€” no re-render.
         if (_lastResult is not null && _lastResultScene is not null)
         {
             var bgra = Palettes.ColorizeToArray(
@@ -194,10 +200,10 @@ public partial class LabViewModel : ViewModelBase, IDisposable
 
     private static string FormatZoom(double z)
     {
-        if (z < 1e16) return "×" + z.ToString("N0", CultureInfo.InvariantCulture);
+        if (z < 1e16) return "Ã—" + z.ToString("N0", CultureInfo.InvariantCulture);
         int exp = (int)Math.Floor(Math.Log10(z));
         double m = z / Math.Pow(10, exp);
-        return $"×{m:0.00}e{exp}";
+        return $"Ã—{m:0.00}e{exp}";
     }
 
     private static string FormatSpan(string span)
@@ -216,8 +222,8 @@ public partial class LabViewModel : ViewModelBase, IDisposable
         ZoomText = "Zoom " + FormatZoom(cam.ZoomRatio());
         SpanText = "Span " + FormatSpan(cam.SpanString);
         StatusText = IsRendering
-            ? "Drawing…"
-            : _lastResult is not null ? $"Ready · {_lastResult.Stats.Tier}" : "Ready";
+            ? "Drawingâ€¦"
+            : _lastResult is not null ? $"Ready Â· {_lastResult.Stats.Tier}" : "Ready";
     }
 
     // ---------------- viewport ----------------
@@ -259,6 +265,15 @@ public partial class LabViewModel : ViewModelBase, IDisposable
             UpdateStatus();
             return;
         }
+        // Round 8: coalesce while busy instead of cancel-and-discard
+        // (see MainViewModel.RequestRender for the full rationale), and
+        // previews only while a gesture/animation is running.
+        if (_renderBusy)
+        {
+            _renderPending = true;
+            return;
+        }
+        _renderBusy = true;
         int gen = Interlocked.Increment(ref _generation);
         _renderCts?.Cancel();
         var cts = new CancellationTokenSource();
@@ -269,6 +284,7 @@ public partial class LabViewModel : ViewModelBase, IDisposable
         string palette = Session.PaletteId;
         int cap = IterationPolicy.CapForZoom(cam.ZoomRatio());
         int w = _viewW, h = _viewH;
+        bool previewOnly = _animating || _gestureActive;
         IsRendering = true;
         UpdateStatus();
         _ = Task.Run(async () =>
@@ -284,10 +300,13 @@ public partial class LabViewModel : ViewModelBase, IDisposable
                     var pbgra = Palettes.ColorizeToArray(preview.Counts, preview.Smooth, pcap, palette);
                     Dispatcher.UIThread.Post(() => ApplyFrame(gen, preview, pbgra, (cx, cy, span), isFinal: false));
                 }
-                var final = await Renderer.RenderAsync(
-                    new LabRenderRequest(program, cx, cy, span, w, h, cap), cts.Token);
-                var fbgra = Palettes.ColorizeToArray(final.Counts, final.Smooth, cap, palette);
-                Dispatcher.UIThread.Post(() => ApplyFrame(gen, final, fbgra, (cx, cy, span), isFinal: true));
+                if (!previewOnly)
+                {
+                    var final = await Renderer.RenderAsync(
+                        new LabRenderRequest(program, cx, cy, span, w, h, cap), cts.Token);
+                    var fbgra = Palettes.ColorizeToArray(final.Counts, final.Smooth, cap, palette);
+                    Dispatcher.UIThread.Post(() => ApplyFrame(gen, final, fbgra, (cx, cy, span), isFinal: true));
+                }
             }
             catch (OperationCanceledException) { /* superseded */ }
             catch (Exception ex)
@@ -299,28 +318,52 @@ public partial class LabViewModel : ViewModelBase, IDisposable
                     StatusText = "Render problem: " + ex.Message;
                 });
             }
+            finally
+            {
+                Dispatcher.UIThread.Post(() => OnRenderTaskFinished(gen));
+            }
         });
+    }
+
+    private void OnRenderTaskFinished(int gen)
+    {
+        _renderBusy = false;
+        if (gen == _generation && !_animating && !_gestureActive)
+            IsRendering = false;
+        if (_renderPending)
+        {
+            _renderPending = false;
+            RequestRender();
+        }
+        UpdateStatus();
     }
 
     private void ApplyFrame(int gen, RenderResult result, byte[] bgra,
         (string X, string Y, string Span) camera, bool isFinal)
     {
         if (gen != _generation) return; // stale frame: discard
-        if (CurrentBitmap is null
-            || CurrentBitmap.PixelSize.Width != result.Width
-            || CurrentBitmap.PixelSize.Height != result.Height)
+        // Round 8 (zoom-start flicker fix, same as MainViewModel): fill
+        // a size-changed replacement bitmap BEFORE assigning it to
+        // CurrentBitmap â€” a fresh WriteableBitmap is zero-filled
+        // (black) and the compositor can present it in between.
+        var bitmap = CurrentBitmap;
+        if (bitmap is null
+            || bitmap.PixelSize.Width != result.Width
+            || bitmap.PixelSize.Height != result.Height)
         {
-            CurrentBitmap = new WriteableBitmap(
+            bitmap = new WriteableBitmap(
                 new PixelSize(result.Width, result.Height), new Vector(96, 96),
                 PixelFormat.Bgra8888, AlphaFormat.Premul);
         }
-        using (var fb = CurrentBitmap.Lock())
+        using (var fb = bitmap.Lock())
         {
             int rowBytes = result.Width * 4;
             for (int y = 0; y < result.Height; y++)
                 Marshal.Copy(bgra, y * rowBytes,
                     fb.Address + y * fb.RowBytes, rowBytes);
         }
+        if (!ReferenceEquals(bitmap, CurrentBitmap))
+            CurrentBitmap = bitmap;
         _lastResult = result;
         _lastResultScene = camera;
         _displayedCamera = camera;
@@ -448,13 +491,22 @@ public partial class LabViewModel : ViewModelBase, IDisposable
             ApplyAnchor(_targetSpan);
             _animating = false;
             _animTimer.Stop();
+            _lastTickUtc = DateTime.MinValue;
             _cameraDirty = true;
             UpdateTransform();
             UpdateStatus();
             EndGesture();
             return;
         }
-        double step = diff * 0.22; // exponential approach in the log domain
+        // Clock-driven exponential approach (Round 8, same change as
+        // MainViewModel): step fraction from elapsed wall time
+        // (tau ~ 65 ms), immune to timer coalescing judder.
+        var now = DateTime.UtcNow;
+        double dtMs = _lastTickUtc == DateTime.MinValue
+            ? 16.7
+            : Math.Clamp((now - _lastTickUtc).TotalMilliseconds, 1.0, 100.0);
+        _lastTickUtc = now;
+        double step = diff * (1.0 - Math.Exp(-dtMs / 65.0));
         ApplyAnchor(Session.Camera.SpanFromLog2(logCur + step));
         _cameraDirty = true;
         UpdateTransform();
@@ -474,6 +526,7 @@ public partial class LabViewModel : ViewModelBase, IDisposable
         if (!_animating) return;
         _animating = false;
         _animTimer.Stop();
+        _lastTickUtc = DateTime.MinValue;
         if (commit) EndGesture();
     }
 
