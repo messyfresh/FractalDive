@@ -41,7 +41,7 @@ public class DdRendererTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task TierBoundariesAndUnsupportedFamily()
+    public async Task TierBoundariesAndFamilyDispatch()
     {
         var renderer = new ComputeSharpRenderer();
         var req = Seahorse with { Width = 4, Height = 2, IterationCap = 8 };
@@ -49,7 +49,10 @@ public class DdRendererTests(ITestOutputHelper output)
             Assert.Equal("perturbation-fp64", (await renderer.RenderAsync(req with { HorizontalSpan = span })).Stats.Tier);
         foreach (string span in new[] { "9.9999999999999999999e-14", "1e-320" })
             Assert.Equal("perturbation-dd", (await renderer.RenderAsync(req with { HorizontalSpan = span })).Stats.Tier);
-        await Assert.ThrowsAsync<NotSupportedException>(() => renderer.RenderAsync(req with { FamilyId = "tricorn" }));
+        // Round 4 follow-up: family dispatch replaced the interim
+        // NotSupportedException for non-Mandelbrot families.
+        var tricorn = await renderer.RenderAsync(req with { FamilyId = "tricorn" });
+        Assert.Equal("perturbation-fp64-tricorn", tricorn.Stats.Tier);
     }
 }
 

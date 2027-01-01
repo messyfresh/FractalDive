@@ -3,10 +3,12 @@ using System.Globalization;
 namespace FractalDive.Core;
 
 /// <summary>
-/// Camera/scene math shared by the app, tools and tests. Interactive camera
-/// state is System.Decimal (28–29 significant digits, so interactive zoom is
-/// exact to a span of ~1e-28); scenes are persisted as invariant-culture
-/// decimal TEXT so deeper views stored by other paths keep every digit.
+/// Camera/scene math shared by the app, tools and tests. Scenes are
+/// persisted as invariant-culture decimal TEXT. Round 3's interactive
+/// camera was System.Decimal (exact to a span of ~1e-28); since Round 4
+/// the product camera is <see cref="FractalCamera"/> (BigFloat + strings,
+/// exact to ~1e-100). The decimal helpers below remain for the legacy
+/// seed hook paths and tests that still use them.
 /// </summary>
 public static class CameraMath
 {
@@ -20,6 +22,19 @@ public static class CameraMath
         decimal.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
 
     public static double ZoomForSpan(decimal span) => (double)(DefaultSpan / span);
+
+    /// <summary>
+    /// Zoom (DefaultSpan / span) for a span held as a decimal string of any
+    /// depth (Round 4). The result is a display/policy scalar only; it is
+    /// clamped to 1e308 because the scene store's zoom column is a SQLite
+    /// REAL (a true infinity would be stored as NULL there).
+    /// </summary>
+    public static double ZoomForSpanString(string span)
+    {
+        double z = (BigFloat.Parse("3.5", 128) / BigFloat.Parse(span, 128)).ToDouble();
+        if (double.IsNaN(z)) return 0.0;
+        return Math.Min(z, 1e308);
+    }
 
     public static decimal SpanForZoom(double zoom) => DefaultSpan / (decimal)zoom;
 
@@ -81,5 +96,33 @@ public static class FrameTransform
                     + 0.5 * (a - 1.0) + 0.5 * height * (1.0 - a);
         double scale = 1.0 / a;
         return (scale, -bx / a, -by / a);
+    }
+
+    /// <summary>
+    /// The same transform computed on BigFloat scene strings (Round 4: the
+    /// camera path holds no absolute coordinate in a double or a decimal).
+    /// Only the resulting screen-space coefficients (a ratio and pixel
+    /// offsets) are narrowed to double, at the very end.
+    /// </summary>
+    public static (double Scale, double Tx, double Ty) Compute(
+        string displayedX, string displayedY, string displayedSpan,
+        string currentX, string currentY, string currentSpan,
+        int width, int height)
+    {
+        const int p = 256;
+        var dispSpan = BigFloat.Parse(displayedSpan, p);
+        var curSpan = BigFloat.Parse(currentSpan, p);
+        var a = curSpan / dispSpan;
+        var wOverDispSpan = BigFloat.FromInt(width, p) / dispSpan;
+        var half = BigFloat.FromDouble(0.5, p);
+        var one = BigFloat.FromInt(1, p);
+        var bx = wOverDispSpan * (BigFloat.Parse(currentX, p) - BigFloat.Parse(displayedX, p))
+                 + half * (a - one)
+                 + BigFloat.FromDouble(0.5 * width, p) * (one - a);
+        var by = -wOverDispSpan * (BigFloat.Parse(currentY, p) - BigFloat.Parse(displayedY, p))
+                 + half * (a - one)
+                 + BigFloat.FromDouble(0.5 * height, p) * (one - a);
+        var scale = one / a;
+        return (scale.ToDouble(), (-(bx / a)).ToDouble(), (-(by / a)).ToDouble());
     }
 }
