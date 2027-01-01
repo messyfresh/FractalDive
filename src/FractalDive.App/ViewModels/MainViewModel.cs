@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Avalonia;
@@ -29,6 +30,18 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private readonly bool _designMode;
     private ComputeSharpRenderer? _rendererCache;
     private ComputeSharpRenderer Renderer => _rendererCache ??= new ComputeSharpRenderer();
+
+    // Movie maker (Round 5): its own renderer instance so the job never
+    // contends with the interactive view.
+    private ComputeSharpRenderer? _movieRendererCache;
+    private ComputeSharpRenderer MovieRenderer => _movieRendererCache ??= new ComputeSharpRenderer();
+    private CancellationTokenSource? _movieCts, _estimateCts;
+    private int _estimateGeneration;
+    private (BigFloat X, BigFloat Y)? _movieTargetPoint;
+    private double _movieDoublingsPerSecond = 1.0;
+    private string _movieSpeedLabel = "Zoomy";
+    private MovieEstimate? _currentEstimate;
+    private string? _lastMoviePath;
 
     // Camera (FractalCamera: BigFloat values + canonical strings).
     private FractalCamera _camera = FractalCamera.FromStrings("-0.5", "0", "3.5");
@@ -92,6 +105,25 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _isSaveSpotOpen;
     [ObservableProperty] private string _saveSpotName = "";
     [ObservableProperty] private bool _isDeleteConfirmOpen;
+    [ObservableProperty] private bool _isMovieOpen;
+    [ObservableProperty] private bool _isPickingMovieTarget;
+    [ObservableProperty] private bool _movieTargetChosen;
+    [ObservableProperty] private bool _moviePolicyCenter;
+    [ObservableProperty] private bool _movieUseFasterQuality;
+    [ObservableProperty] private bool _isMovieRunning;
+    [ObservableProperty] private bool _isMovieReady;
+    [ObservableProperty] private string _moviePickHint = "";
+    [ObservableProperty] private string _movieSummaryText = "";
+    [ObservableProperty] private string _movieEstimateText = "";
+    [ObservableProperty] private string _movieLongWarning = "";
+    [ObservableProperty] private string _movieProgressText = "";
+    [ObservableProperty] private string _movieReadyText = "";
+    [ObservableProperty] private int _movieLengthSeconds = 5;
+    [ObservableProperty] private int _movieFramesDone = 0;
+    [ObservableProperty] private int _movieTotalFrames = 0;
+
+    public bool IsMovieSetup => IsMovieOpen && !IsMovieRunning && !IsMovieReady;
+    public bool CanMakeMovie => MovieTargetChosen && !IsMovieRunning;
 
     public ObservableCollection<PaletteItem> PaletteList { get; } = [];
     public ObservableCollection<FamilyItem> FamilyList { get; } = [];
@@ -711,11 +743,255 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         IsDeleteConfirmOpen = false;
     }
 
+    // ---------------- movie ----------------
+
+    [DllImport("user32.dll")] private static extern bool MessageBeep(uint uType);
+
+    partial void OnIsMovieOpenChanged(bool value) => OnPropertyChanged(nameof(IsMovieSetup));
+    partial void OnIsMovieRunningChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsMovieSetup));
+        OnPropertyChanged(nameof(CanMakeMovie));
+    }
+    partial void OnIsMovieReadyChanged(bool value) => OnPropertyChanged(nameof(IsMovieSetup));
+    partial void OnMovieTargetChosenChanged(bool value) => OnPropertyChanged(nameof(CanMakeMovie));
+    partial void OnMoviePolicyCenterChanged(bool value) => RefreshMoviePlan();
+    partial void OnMovieUseFasterQualityChanged(bool value) => RefreshMoviePlan();
+
+    [RelayCommand]
+    private void MakeMovie()
+    {
+        if (IsMovieRunning) { IsMovieOpen = true; return; }
+        _movieTargetPoint = null;
+        MovieTargetChosen = false;
+        IsPickingMovieTarget = true;
+        IsMovieReady = false;
+        MovieEstimateText = "";
+        MovieLongWarning = "";
+        MovieSummaryText = "";
+        MoviePickHint = "Click the fractal where the movie should zoom to";
+        IsMovieOpen = true;
+    }
+
+    public bool TryMoviePick(double px, double py)
+    {
+        if (!IsMovieOpen || !IsPickingMovieTarget || IsMovieRunning || _designMode) return false;
+        _movieTargetPoint = _camera.PixelToComplex(px, py, _viewW, _viewH);
+        MovieTargetChosen = true;
+        IsPickingMovieTarget = false;
+        MoviePickHint = "Got it! The movie zooms to the spot you clicked.";
+        RefreshMoviePlan();
+        return true;
+    }
+
+    [RelayCommand]
+    private void UseCurrentCenter()
+    {
+        _movieTargetPoint = (_camera.CenterX, _camera.CenterY);
+        MovieTargetChosen = true;
+        IsPickingMovieTarget = false;
+        MoviePickHint = "The movie zooms into the middle of where you are looking.";
+        RefreshMoviePlan();
+    }
+
+    [RelayCommand]
+    private void SetMovieLength(string seconds)
+    {
+        int value = int.Parse(seconds);
+        MovieLengthSeconds = value;
+        RefreshMoviePlan();
+    }
+
+    [RelayCommand]
+    private void SetMovieSpeed(string which)
+    {
+        _movieDoublingsPerSecond = which switch
+        {
+            "gentle" => 0.5,
+            "zoomy" => 1.0,
+            "fast" => 2.0,
+            _ => 1.0,
+        };
+        _movieSpeedLabel = which switch
+        {
+            "gentle" => "Gentle",
+            "zoomy" => "Zoomy",
+            "fast" => "Super fast",
+            _ => "Zoomy",
+        };
+        RefreshMoviePlan();
+    }
+
+    [RelayCommand]
+    private async Task MakeMyMovie()
+    {
+        var plan = BuildMoviePlan();
+        if (plan is null) return;
+        IsMovieRunning = true;
+        IsMovieReady = false;
+        MovieTotalFrames = plan.FrameCount;
+        MovieFramesDone = 0;
+        MovieProgressText = "Starting your movie...";
+        _movieCts = new CancellationTokenSource();
+        var runner = new MovieJobRunner(MovieRenderer);
+        var progress = new Progress<MovieProgress>(OnMovieProgress);
+        MovieJobResult result;
+        try
+        {
+            result = await runner.RunAsync(plan, MovieJobRunner.DefaultVideosDirectory,
+                MovieUseFasterQuality ? RenderQuality.Preview : RenderQuality.Final,
+                _currentEstimate, progress, _movieCts.Token);
+        }
+        catch (Exception ex)
+        {
+            result = new MovieJobResult(false, false, null, "", "none", 0,
+                TimeSpan.Zero, ex.Message, null);
+        }
+        IsMovieRunning = false;
+        if (result.Success)
+        {
+            _lastMoviePath = result.FinalPath;
+            IsMovieReady = true;
+            MovieReadyText = "Your movie is ready! " + Path.GetFileName(result.FinalPath!);
+            StatusText = "Your movie is ready!";
+            MessageBeep(0x00000040); // MB_ICONASTERISK — the "ready" sound
+        }
+        else if (result.Cancelled)
+        {
+            StatusText = "Movie stopped — nothing was saved.";
+            MovieProgressText = "";
+        }
+        else
+        {
+            StatusText = "Movie didn't work — " + (result.Error ?? "unknown problem");
+        }
+    }
+
+    [RelayCommand]
+    private void CancelMovie()
+    {
+        _movieCts?.Cancel();
+        if (IsMovieRunning) MovieProgressText += " (stopping...)";
+    }
+
+    [RelayCommand]
+    private void WatchMovie()
+    {
+        if (_lastMoviePath is not null && File.Exists(_lastMoviePath))
+            Process.Start(new ProcessStartInfo(_lastMoviePath) { UseShellExecute = true });
+    }
+
+    [RelayCommand]
+    private void CloseMoviePanel()
+    {
+        IsMovieOpen = false;
+        IsPickingMovieTarget = false;
+    }
+
+    private MoviePlan? BuildMoviePlan()
+    {
+        if (_movieTargetPoint is not { } p) return null;
+        var start = CurrentSceneSnapshot();
+        int W = 1920, H = 1080;
+        // P's pixel in the MOVIE frame, from its fraction of the start view:
+        int prec = FractalCamera.PrecisionForSpan(BigFloat.Parse(start.HorizontalSpan, 256));
+        var c0x = BigFloat.Parse(start.CenterX, prec); var c0y = BigFloat.Parse(start.CenterY, prec);
+        var span = BigFloat.Parse(start.HorizontalSpan, prec);
+        var spanYMovie = span * BigFloat.FromInt(H, prec) / BigFloat.FromInt(W, prec);
+        double fx = ((p.X - c0x) / span).ToDouble();
+        double fyUp = ((p.Y - c0y) / spanYMovie).ToDouble();
+        double pixelX = Math.Clamp((fx + 0.5) * W - 0.5, 0, W - 1);
+        double pixelY = Math.Clamp((0.5 - fyUp) * H - 0.5, 0, H - 1);
+        // End span: zoom by 2^(rate * seconds), clamped at the family floor.
+        var s1 = span * BigFloat.FromDouble(Math.Pow(2.0, -_movieDoublingsPerSecond * MovieLengthSeconds), prec);
+        var minSpan = BigFloat.Parse(Fractals.Get(_familyId).MinSpan, prec);
+        if (s1.CompareTo(minSpan) < 0) s1 = minSpan;
+        string endSpan = FractalCamera.FromValues(c0x, c0y, s1).SpanString;
+        var policy = MoviePolicyCenter ? MovieCameraPolicy.CenterTheClick
+                                       : MovieCameraPolicy.KeepClickedPointAtScreenPosition;
+        return MoviePlan.Create(start, p.X.ToCanonicalString(), p.Y.ToCanonicalString(),
+            pixelX, pixelY, W, H, 30, MoviePlan.FrameCountFor(30, MovieLengthSeconds), policy, endSpan);
+    }
+
+    private void RefreshMoviePlan()
+    {
+        if (!MovieTargetChosen)
+        {
+            MovieSummaryText = "";
+            MovieEstimateText = "";
+            MovieLongWarning = "";
+            return;
+        }
+        var plan = BuildMoviePlan();
+        if (plan is null) return;
+        double z0 = CameraMath.ZoomForSpanString(plan.StartScene.HorizontalSpan);
+        double z1 = CameraMath.ZoomForSpanString(plan.EndSpan);
+        MovieSummaryText = $"Zoom ×{MovieJobRunner.FormatZoom(z0)} → ×{MovieJobRunner.FormatZoom(z1)}" +
+            $" in {MovieLengthSeconds} seconds ({_movieSpeedLabel} speed)";
+        StartEstimate(plan);
+    }
+
+    private void StartEstimate(MoviePlan plan)
+    {
+        _estimateCts?.Cancel();
+        int gen = ++_estimateGeneration;
+        var cts = new CancellationTokenSource();
+        _estimateCts = cts;
+        _currentEstimate = null;
+        MovieEstimateText = "Measuring how long this will take...";
+        MovieLongWarning = "";
+        var quality = MovieUseFasterQuality ? RenderQuality.Preview : RenderQuality.Final;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var est = await MovieEstimate.MeasureAsync(MovieRenderer, plan, quality, cts.Token);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (gen != _estimateGeneration) return;
+                    _currentEstimate = est;
+                    MovieEstimateText = "About " + FormatDuration(est.EstimatedSeconds) + " to make";
+                    MovieLongWarning = est.EstimatedSeconds > 1800
+                        ? "That's a really long wait — over 30 minutes! You can still make it, or tap 'Make it faster'."
+                        : "";
+                });
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (gen == _estimateGeneration)
+                        MovieEstimateText = "Couldn't measure the time — the movie will still work.";
+                });
+            }
+        });
+    }
+
+    private void OnMovieProgress(MovieProgress p)
+    {
+        MovieFramesDone = p.FramesDone;
+        MovieTotalFrames = p.TotalFrames;
+        MovieProgressText = $"Making your movie... {p.FramesDone} of {p.TotalFrames} frames" +
+            $" • {FormatDuration(p.Elapsed.TotalSeconds)} gone" +
+            (p.EstimatedRemaining is { } r ? $" • about {FormatDuration(r.TotalSeconds)} to go" : "");
+    }
+
+    private static string FormatDuration(double seconds)
+    {
+        seconds = Math.Max(0, seconds);
+        if (seconds < 90) return $"{Math.Max(1, (int)Math.Round(seconds))} seconds";
+        if (seconds < 5400) return $"{(int)Math.Round(seconds / 60.0)} minutes";
+        return $"{(seconds / 3600.0).ToString("0.0", CultureInfo.InvariantCulture)} hours";
+    }
+
     public void ClosePanels()
     {
         IsSpotsOpen = false;
         IsSaveSpotOpen = false;
         if (IsDeleteConfirmOpen) CancelDeleteSpot();
+        IsMovieOpen = false;
+        IsPickingMovieTarget = false;
     }
 
     // ---------------- keyboard ----------------
@@ -859,6 +1135,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         _checkpointTimer.Stop();
         _backupTimer.Stop();
         _renderCts?.Cancel();
+        _movieCts?.Cancel();
+        _estimateCts?.Cancel();
         _store.Dispose();
     }
 }

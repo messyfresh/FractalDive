@@ -67,6 +67,11 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        if (point.Properties.IsLeftButtonPressed && _vm.TryMoviePick(px, py))
+        {
+            e.Handled = true;
+            return;
+        }
         if (point.Properties.IsLeftButtonPressed)
         {
             _panning = true;

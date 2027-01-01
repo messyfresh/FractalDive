@@ -36,6 +36,7 @@
             <Button Classes="big" Content="Home" Command="{Binding HomeCommand}" />
             <Button Classes="big" Content="Save Spot" Command="{Binding SaveSpotCommand}" />
             <Button Classes="big" Content="My Spots" Command="{Binding ToggleSpotsCommand}" />
+            <Button Classes="big" Content="Make Movie" Command="{Binding MakeMovieCommand}" />
         </WrapPanel>
 
         <!-- Fractal families: one big labeled button each. -->
@@ -157,6 +158,55 @@
                         <Button Classes="big" Content="Keep" Command="{Binding CancelDeleteSpotCommand}" />
                     </StackPanel>
                 </StackPanel>
+            </Border>
+
+            <Border IsVisible="{Binding IsMovieOpen}"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Background="#F2222226" Padding="18" CornerRadius="8" Width="440">
+                <Panel>
+                    <!-- SETUP -->
+                    <StackPanel Spacing="10" IsVisible="{Binding IsMovieSetup}">
+                        <TextBlock Text="{Binding MoviePickHint}" FontSize="16" TextWrapping="Wrap" />
+                        <Button Classes="big" Content="Use where I'm looking" Command="{Binding UseCurrentCenterCommand}" />
+                        <TextBlock Text="How long?" FontSize="15" />
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Button Classes="big" Content="5 seconds" Command="{Binding SetMovieLengthCommand}" CommandParameter="5" />
+                            <Button Classes="big" Content="10 seconds" Command="{Binding SetMovieLengthCommand}" CommandParameter="10" />
+                            <Button Classes="big" Content="20 seconds" Command="{Binding SetMovieLengthCommand}" CommandParameter="20" />
+                        </StackPanel>
+                        <TextBlock Text="How fast?" FontSize="15" />
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Button Classes="big" Content="Gentle" Command="{Binding SetMovieSpeedCommand}" CommandParameter="gentle" />
+                            <Button Classes="big" Content="Zoomy" Command="{Binding SetMovieSpeedCommand}" CommandParameter="zoomy" />
+                            <Button Classes="big" Content="Super fast" Command="{Binding SetMovieSpeedCommand}" CommandParameter="fast" />
+                        </StackPanel>
+                        <CheckBox Content="Put the spot in the middle at the end" IsChecked="{Binding MoviePolicyCenter}" FontSize="14" />
+                        <CheckBox Content="Make it faster (a little less sharp)" IsChecked="{Binding MovieUseFasterQuality}" FontSize="14" />
+                        <TextBlock Text="{Binding MovieSummaryText}" FontSize="15" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding MovieEstimateText}" FontSize="14" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding MovieLongWarning}" FontSize="14" Foreground="Orange" TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                            <Button Classes="big" Content="Make My Movie" Command="{Binding MakeMyMovieCommand}" IsEnabled="{Binding CanMakeMovie}" />
+                            <Button Classes="big" Content="Close" Command="{Binding CloseMoviePanelCommand}" />
+                        </StackPanel>
+                    </StackPanel>
+                    <!-- PROGRESS -->
+                    <StackPanel Spacing="10" IsVisible="{Binding IsMovieRunning}">
+                        <TextBlock Text="Making your movie..." FontSize="18" />
+                        <ProgressBar Minimum="0" Maximum="{Binding MovieTotalFrames}" Value="{Binding MovieFramesDone}" Height="22" />
+                        <TextBlock Text="{Binding MovieProgressText}" FontSize="14" TextWrapping="Wrap" />
+                        <TextBlock Text="You can keep looking at fractals while it works." FontSize="13" TextWrapping="Wrap" />
+                        <Button Classes="big" Content="Cancel" Command="{Binding CancelMovieCommand}" HorizontalAlignment="Left" />
+                    </StackPanel>
+                    <!-- READY -->
+                    <StackPanel Spacing="10" IsVisible="{Binding IsMovieReady}">
+                        <TextBlock Text="{Binding MovieReadyText}" FontSize="18" TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Classes="big" Content="Watch it" Command="{Binding WatchMovieCommand}" />
+                            <Button Classes="big" Content="Close" Command="{Binding CloseMoviePanelCommand}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Panel>
             </Border>
         </Grid>
 
