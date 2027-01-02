@@ -851,3 +851,98 @@ Validation (`RendererCheck --bsbattery`, 480x270 finals, policy caps,
 - The Lab's equation renderer is unchanged (its fold() identity test now
   compares against the mirrored built-in BS, tolerance note above).
 - Installer still unsigned (SmartScreen note stands from Round 11).
+
+
+## Round 13 — Cameron's white middle: the Inside color preference (v1.2.1)
+
+**Date:** Jan 1, 2027 (evening) **Machine:** SCOTT-DESKTOP (RTX 4070)
+**Ask (Cameron, via Scott):** can the middle of the Mandelbrot (the set
+interior, rendered black) be white instead? Yes — shipped as a two-choice
+preference, **Inside color: Black / White**, default Black (nobody's
+existing look changes).
+
+### Delegation (coordinator verified everything below independently)
+
+- **OpenCode** (commit `9926cc8`): the whole implementation from the
+  coordinator's written spec — `InteriorColors` + the colorizer override
+  in Core, preference plumbing and controls in both view models and both
+  views, the MovieJob parameter, version 1.2.1, and Round13Tests.
+  Coordinator reviewed the full diff line by line against the spec:
+  exactly the 8 intended files, nothing else touched.
+- **Coordinator:** the spec; diff review; independent test run; packaging
+  (dotnet publish + vpk pack), the GitHub release, the UIAutomation
+  update driver + toggle proof, state snapshots, README, this entry.
+- **Codex:** not used this round (no math task).
+
+### Design
+
+- The interior color is applied at COLORIZATION time only. Core gains
+  `InteriorColors` (ids "black"/"white", `Normalize` falls back to
+  black) and an optional `interiorColorId` parameter on
+  `Palettes.Colorize`/`ColorizeToArray`: null keeps the palette's own
+  interior (black for all five palettes today); an explicit choice
+  overrides it. Iteration data is never touched, so flipping the switch
+  recolors from the cached frame instantly — the same mechanism as a
+  palette switch (the toggle handler recolors `_lastResult` exactly the
+  way `OnSelectedPaletteChanged` does).
+- It is a PREFERENCE, not scene state: stored as `interior_color` in the
+  existing preferences table (main store; the Lab mirrors it in its own
+  session store, the same split the Lab already uses for palettes).
+  Outside history/undo; changing it never amends or dirties a scene.
+  Existing installs have no key → Normalize(null) = black.
+- Coverage: every colorize call site is threaded — main view preview +
+  final, filmstrip/spot thumbnails (so PNG output matches), the
+  palette-change recolor, the Lab preview + final + recolor, and
+  `MovieJobRunner.RunAsync` (new trailing optional parameter; the main
+  VM passes its current preference). A movie recorded with White inside
+  comes out white inside.
+- UI: an "Inside color:" label with Black / White buttons (check mark
+  on the active one) in the bottom bar of both windows, right after
+  Wheel Speed — next to the palettes, where Cameron will find it.
+- Palette interaction: with White chosen, the interior is white under
+  every palette and escaped pixels are byte-identical to the Black
+  rendering (pinned by test for all five palettes). No palette becomes
+  broken: Black & White's gradient still starts at black outside the
+  set, High Contrast still alternates — the interior simply takes the
+  chosen color instead of the palette's built-in black. No palette
+  definitions were changed.
+
+### Evidence
+
+- Tests: **224/224** (216 + 8 new), run twice (OpenCode's run and the
+  coordinator's independent `dotnet test`): colorizer exactness for
+  black (default == explicit) and white; per-palette interior-only
+  change; Normalize fallback; preference persistence across reopen for
+  BOTH stores (main SceneStore and LabSession); GPU renders of
+  Mandelbrot and Burning Ship frames whose interior pixels take exactly
+  the chosen color while escaped pixels stay byte-identical.
+- Release: https://github.com/messyfresh/FractalDive/releases/tag/v1.2.1
+  — Setup, Portable, full nupkg, **delta nupkg (145 KB from 1.2.0)**,
+  feed files; plain-language notes ("New: you can make the inside of
+  the fractal white — look for the Inside color switch"). dist + zip
+  republished as the dev fallback.
+- Delivery proof (UIAutomation driver, `update-drive.log` in the r13
+  tools folder): Scott's installed copy launched at Version 1.2.0 →
+  Check for updates → "Update found: v1.2.1" → Update Now → relaunched
+  as Version 1.2.1 on his exact scene. `--inspect-db`/`--dump-state`
+  before vs after: **byte-identical** (history=200, spots=0).
+- Live toggle proof (`toggle-proof.log`): on the updated installed
+  build, the Inside color buttons read "✓ Black | White"; after
+  clicking White they read "Black | ✓ White" (the check mark migrates
+  — the change handler and its recolor run on the same property); after
+  clicking Black they read "✓ Black | White" again. Scott's persisted
+  preference was left at `interior_color=black` (the as-found default;
+  the key simply didn't exist before this round). App closed, no
+  processes left, all R13 scheduled tasks deleted.
+
+### Gaps
+
+- The toggle driver's CopyFromScreen captures this round grabbed
+  Scott's desktop wallpaper instead of the app window (the window was
+  not the visible surface on the captured display), so there is no
+  screenshot of the white interior on Scott's machine — the pixel-level
+  proof rests on the GPU render tests (exact byte assertions on real
+  rendered frames) and the UIA label-migration proof above, which
+  together cover the mechanism end to end. Cameron's own screen will be
+  the visible confirmation.
+- Installer still unsigned (SmartScreen note stands from Round 11).
