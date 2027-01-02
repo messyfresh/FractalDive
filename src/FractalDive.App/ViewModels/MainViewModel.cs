@@ -28,6 +28,8 @@ namespace FractalDive.App.ViewModels;
 /// </summary>
 public partial class MainViewModel : ViewModelBase, IDisposable
 {
+    private const string InteriorColorPrefKey = "interior_color";
+
     private readonly SceneStore _store;
     private readonly bool _designMode;
     private ComputeSharpRenderer? _rendererCache;
@@ -115,6 +117,9 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _isRendering;
     [ObservableProperty] private double _wheelSpeedPercent = 50;
     [ObservableProperty] private PaletteDef _selectedPalette = Palettes.Rainbow;
+    [ObservableProperty] private string _interiorColorId = InteriorColors.BlackId;
+    public string InteriorBlackLabel => InteriorColorId == InteriorColors.BlackId ? "✓ Black" : "Black";
+    public string InteriorWhiteLabel => InteriorColorId == InteriorColors.WhiteId ? "✓ White" : "White";
     [ObservableProperty] private bool _canUndo;
     [ObservableProperty] private bool _canRedo;
     [ObservableProperty] private bool _isSpotsOpen;
@@ -189,6 +194,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 _wheelFactor = factor;
                 _wheelSpeedPercent = FactorToPercent(factor);
             }
+            _interiorColorId = InteriorColors.Normalize(_store.GetPreference(InteriorColorPrefKey));
 
             if (_store.HistoryCount == 0)
                 _store.CommitHistoryEntry(CurrentSceneSnapshot(), "home", null);
@@ -346,6 +352,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         _renderCts = cts;
         var scene = CurrentSceneSnapshot();
         string palette = _paletteId;
+        var interiorColorId = _interiorColorId;
         int cap = IterationPolicy.CapForZoom(_camera.ZoomRatio());
         int w = _viewW, h = _viewH;
         // While a gesture/animation is running, render previews only.
@@ -373,14 +380,14 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     var smart = await SmartPreview.RenderAsync(Renderer,
                         RenderRequest.FromScene(scene, pw, ph, cap, RenderQuality.Preview), cap, cts.Token);
                     var preview = smart.Result;
-                    var pbgra = Palettes.ColorizeToArray(preview.Counts, preview.Smooth, smart.CapUsed, palette);
+                    var pbgra = Palettes.ColorizeToArray(preview.Counts, preview.Smooth, smart.CapUsed, palette, interiorColorId);
                     Dispatcher.UIThread.Post(() => ApplyFrame(gen, preview, pbgra, scene, isFinal: false));
                 }
                 if (!previewOnly)
                 {
                     var final = await Renderer.RenderAsync(
                         RenderRequest.FromScene(scene, w, h, cap, RenderQuality.Final), cts.Token);
-                    var fbgra = Palettes.ColorizeToArray(final.Counts, final.Smooth, cap, palette);
+                    var fbgra = Palettes.ColorizeToArray(final.Counts, final.Smooth, cap, palette, interiorColorId);
                     Dispatcher.UIThread.Post(() => ApplyFrame(gen, final, fbgra, scene, isFinal: true));
                 }
             }
@@ -490,7 +497,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         if (_lastResult is null) return null;
         var bgra = Palettes.ColorizeToArray(
-            _lastResult.Counts, _lastResult.Smooth, _lastResult.Stats.IterationCap, _paletteId);
+            _lastResult.Counts, _lastResult.Smooth, _lastResult.Stats.IterationCap, _paletteId, _interiorColorId);
         int sw = _lastResult.Width, sh = _lastResult.Height;
         int tw = 192, th = Math.Max(1, (int)Math.Round(192.0 * sh / sw));
         var small = new byte[tw * th * 4];
@@ -1043,7 +1050,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         {
             result = await runner.RunAsync(plan, MovieJobRunner.DefaultVideosDirectory,
                 MovieUseFasterQuality ? RenderQuality.Preview : RenderQuality.Final,
-                _currentEstimate, progress, _movieCts.Token);
+                _currentEstimate, progress, _movieCts.Token,
+                interiorColorId: InteriorColorId);
         }
         catch (Exception ex)
         {
@@ -1231,7 +1239,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         if (_lastResult is not null && _lastResultScene is not null)
         {
             var bgra = Palettes.ColorizeToArray(
-                _lastResult.Counts, _lastResult.Smooth, _lastResult.Stats.IterationCap, _paletteId);
+                _lastResult.Counts, _lastResult.Smooth, _lastResult.Stats.IterationCap, _paletteId, _interiorColorId);
             ApplyFrame(_generation, _lastResult, bgra, _lastResultScene, isFinal: true);
         }
         // Palette lives in the scene, but changing it is not a gesture:
@@ -1244,6 +1252,30 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             else _store.AmendCurrentHistoryEntry(scene, null);
         });
         UpdateStatus();
+    }
+
+    [RelayCommand]
+    private void SetInteriorColor(string id)
+    {
+        var normalized = InteriorColors.Normalize(id);
+        if (InteriorColorId != normalized) InteriorColorId = normalized;
+    }
+
+    partial void OnInteriorColorIdChanged(string value)
+    {
+        OnPropertyChanged(nameof(InteriorBlackLabel));
+        OnPropertyChanged(nameof(InteriorWhiteLabel));
+        if (_initializing || _designMode) return;
+        // Preference only: lives outside the scene and history (unlike the
+        // palette), so no scene amend — just persist it.
+        _ = Task.Run(() => _store.SetPreference(InteriorColorPrefKey, value));
+        // Instant recolor from cached iteration data — no re-render.
+        if (_lastResult is not null && _lastResultScene is not null)
+        {
+            var bgra = Palettes.ColorizeToArray(
+                _lastResult.Counts, _lastResult.Smooth, _lastResult.Stats.IterationCap, _paletteId, value);
+            ApplyFrame(_generation, _lastResult, bgra, _lastResultScene, isFinal: true);
+        }
     }
 
     partial void OnWheelSpeedPercentChanged(double value)

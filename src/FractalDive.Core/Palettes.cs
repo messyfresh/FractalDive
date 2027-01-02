@@ -15,6 +15,26 @@ public sealed record PaletteDef(
     (double R, double G, double B) Interior,
     PaletteStop[] Stops);
 
+/// <summary>
+/// The user-chosen color for the inside of the set (pixels that never
+/// escape). A preference, not part of any palette and not part of the
+/// scene: "black" (the classic look; also every palette's built-in
+/// interior) or "white" (Cameron's request, Round 13). Applied at
+/// colorization time only — iteration data is untouched, so flipping
+/// the preference recolors from cache instantly, like a palette switch.
+/// </summary>
+public static class InteriorColors
+{
+    public const string BlackId = "black";
+    public const string WhiteId = "white";
+
+    public static string Normalize(string? id) =>
+        string.Equals(id, WhiteId, StringComparison.OrdinalIgnoreCase) ? WhiteId : BlackId;
+
+    public static (double R, double G, double B) Rgb(string? id) =>
+        Normalize(id) == WhiteId ? (1.0, 1.0, 1.0) : (0.0, 0.0, 0.0);
+}
+
 public static class Palettes
 {
     private static PaletteStop S(double o, double r, double g, double b) => new(o, r, g, b);
@@ -95,14 +115,15 @@ public static class Palettes
     /// <summary>
     /// Colorize iteration data into BGRA pixels (alpha 255). Interior pixels
     /// (count &gt;= cap, or smooth &lt; 0 by the renderer's convention) get the
-    /// palette's interior color.
+    /// palette's interior color, unless <paramref name="interiorColorId"/> overrides it.
     /// </summary>
     public static void Colorize(
         ReadOnlySpan<int> counts, ReadOnlySpan<float> smooth, int iterationCap,
-        string paletteId, Span<byte> bgra)
+        string paletteId, Span<byte> bgra, string? interiorColorId = null)
     {
         var pal = Get(paletteId);
-        byte ib = ToByte(pal.Interior.B), ig = ToByte(pal.Interior.G), ir = ToByte(pal.Interior.R);
+        var interior = interiorColorId is null ? pal.Interior : InteriorColors.Rgb(interiorColorId);
+        byte ib = ToByte(interior.B), ig = ToByte(interior.G), ir = ToByte(interior.R);
         int n = counts.Length;
         for (int i = 0; i < n; i++)
         {
@@ -123,6 +144,13 @@ public static class Palettes
     {
         var bgra = new byte[counts.Length * 4];
         Colorize(counts, smooth, iterationCap, paletteId, bgra);
+        return bgra;
+    }
+
+    public static byte[] ColorizeToArray(int[] counts, float[] smooth, int iterationCap, string paletteId, string? interiorColorId)
+    {
+        var bgra = new byte[counts.Length * 4];
+        Colorize(counts, smooth, iterationCap, paletteId, bgra, interiorColorId);
         return bgra;
     }
 

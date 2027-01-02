@@ -23,6 +23,7 @@ namespace FractalDive.App.ViewModels;
 public partial class LabViewModel : ViewModelBase, IDisposable
 {
     private const string WheelFactorPrefKey = "wheel_factor_per_notch";
+    private const string InteriorColorPrefKey = "interior_color";
     private const string NoFp64Message =
         "The Equation Lab needs a graphics card with double precision.";
 
@@ -88,6 +89,9 @@ public partial class LabViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private string _spanText = "";
     [ObservableProperty] private double _wheelSpeedPercent = 50;
     [ObservableProperty] private PaletteDef _selectedPalette = Palettes.Rainbow;
+    [ObservableProperty] private string _interiorColorId = InteriorColors.BlackId;
+    public string InteriorBlackLabel => InteriorColorId == InteriorColors.BlackId ? "✓ Black" : "Black";
+    public string InteriorWhiteLabel => InteriorColorId == InteriorColors.WhiteId ? "✓ White" : "White";
     [ObservableProperty] private bool _canUndo;
     [ObservableProperty] private bool _canRedo;
 
@@ -106,6 +110,7 @@ public partial class LabViewModel : ViewModelBase, IDisposable
             ExampleList.Add(new ExampleItem(example, SelectExample));
 
         _selectedPalette = Palettes.Get(Session.PaletteId);
+        _interiorColorId = InteriorColors.Normalize(Session.GetPreference(InteriorColorPrefKey));
         _equationInput = Session.DraftText;
         _currentEquationText = "Now showing: " + Session.EquationText;
 
@@ -171,10 +176,34 @@ public partial class LabViewModel : ViewModelBase, IDisposable
         if (_lastResult is not null && _lastResultScene is not null)
         {
             var bgra = Palettes.ColorizeToArray(
-                _lastResult.Counts, _lastResult.Smooth, _lastResult.Stats.IterationCap, value.Id);
+                _lastResult.Counts, _lastResult.Smooth, _lastResult.Stats.IterationCap, value.Id, _interiorColorId);
             ApplyFrame(_generation, _lastResult, bgra, _lastResultScene.Value, isFinal: true);
         }
         UpdateStatus();
+    }
+
+    [RelayCommand]
+    private void SetInteriorColor(string id)
+    {
+        var normalized = InteriorColors.Normalize(id);
+        if (InteriorColorId != normalized) InteriorColorId = normalized;
+    }
+
+    partial void OnInteriorColorIdChanged(string value)
+    {
+        OnPropertyChanged(nameof(InteriorBlackLabel));
+        OnPropertyChanged(nameof(InteriorWhiteLabel));
+        // Preference only: lives outside the scene and history (unlike the
+        // palette), so no scene amend — just persist it.
+        Session.SetPreference(InteriorColorPrefKey, value);
+        // Instant recolor from cached iteration data — no re-render.
+        if (_lastResult is not null && _lastResultScene is not null)
+        {
+            var bgra = Palettes.ColorizeToArray(
+                _lastResult.Counts, _lastResult.Smooth, _lastResult.Stats.IterationCap,
+                Session.PaletteId, value);
+            ApplyFrame(_generation, _lastResult, bgra, _lastResultScene.Value, isFinal: true);
+        }
     }
 
     private void SyncPaletteFromSession()
@@ -282,6 +311,7 @@ public partial class LabViewModel : ViewModelBase, IDisposable
         var cam = Session.Camera;
         string cx = cam.CenterXString, cy = cam.CenterYString, span = cam.SpanString;
         string palette = Session.PaletteId;
+        var interiorColorId = _interiorColorId;
         int cap = IterationPolicy.CapForZoom(cam.ZoomRatio());
         int w = _viewW, h = _viewH;
         bool previewOnly = _animating || _gestureActive;
@@ -301,14 +331,14 @@ public partial class LabViewModel : ViewModelBase, IDisposable
                             new LabRenderRequest(program, cx, cy, span, pw, ph, c), token),
                         cap, cts.Token);
                     var preview = smart.Result;
-                    var pbgra = Palettes.ColorizeToArray(preview.Counts, preview.Smooth, smart.CapUsed, palette);
+                    var pbgra = Palettes.ColorizeToArray(preview.Counts, preview.Smooth, smart.CapUsed, palette, interiorColorId);
                     Dispatcher.UIThread.Post(() => ApplyFrame(gen, preview, pbgra, (cx, cy, span), isFinal: false));
                 }
                 if (!previewOnly)
                 {
                     var final = await Renderer.RenderAsync(
                         new LabRenderRequest(program, cx, cy, span, w, h, cap), cts.Token);
-                    var fbgra = Palettes.ColorizeToArray(final.Counts, final.Smooth, cap, palette);
+                    var fbgra = Palettes.ColorizeToArray(final.Counts, final.Smooth, cap, palette, interiorColorId);
                     Dispatcher.UIThread.Post(() => ApplyFrame(gen, final, fbgra, (cx, cy, span), isFinal: true));
                 }
             }

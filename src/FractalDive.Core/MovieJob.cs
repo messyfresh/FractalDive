@@ -51,7 +51,8 @@ public sealed class MovieJobRunner
         MoviePlan plan, string outputDirectory, RenderQuality quality,
         MovieEstimate? estimate = null,
         IProgress<MovieProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? interiorColorId = null)
     {
         var log = new List<string>();
         void Log(string line) => log.Add(line);
@@ -152,7 +153,7 @@ public sealed class MovieJobRunner
                         if (i == 0) startTier = result.Stats.Tier;
                         if (i == plan.FrameCount - 1) endTier = result.Stats.Tier;
                         byte[] bgra = Palettes.ColorizeToArray(
-                            result.Counts, result.Smooth, req.IterationCap, plan.StartScene.PaletteId);
+                            result.Counts, result.Smooth, req.IterationCap, plan.StartScene.PaletteId, interiorColorId);
                         fsw.Stop();
                         lock (frameMs) frameMs.Add(fsw.Elapsed.TotalMilliseconds);
                         await channel.Writer.WriteAsync(bgra, jobCts.Token);

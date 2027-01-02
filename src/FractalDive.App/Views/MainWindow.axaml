@@ -97,6 +97,17 @@
                 <TextBlock Text="Fast" FontSize="12" VerticalAlignment="Center" Margin="4,0,0,0" />
             </StackPanel>
 
+            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal"
+                        VerticalAlignment="Center" Margin="18,0,0,0" Spacing="6">
+                <TextBlock Text="Inside color:" FontSize="14" VerticalAlignment="Center" />
+                <Button Content="{Binding InteriorBlackLabel}"
+                        Command="{Binding SetInteriorColorCommand}" CommandParameter="black"
+                        Padding="8,3" VerticalAlignment="Center" />
+                <Button Content="{Binding InteriorWhiteLabel}"
+                        Command="{Binding SetInteriorColorCommand}" CommandParameter="white"
+                        Padding="8,3" VerticalAlignment="Center" />
+            </StackPanel>
+
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
                         VerticalAlignment="Center" Spacing="14">
                 <TextBlock Text="{Binding ZoomText}" FontSize="14" />
